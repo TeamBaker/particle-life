@@ -280,112 +280,80 @@ test('max speed clamps velocity magnitude, and is a no-op with "no max"', () => 
   assert.ok(Math.abs(run({}) - 500) < 1e-3);
 });
 
-// The pairwise push reads each particle's PREVIOUS-step rho (sim.rho), so tests seed it directly.
-// Particle 0 sits at (500,500); the others are placed at offsets from it, all inside the full-weight zone.
-function densDelta(offsets, rho0, extra, K) {
-  const run = (w) => {
-    const old = CONFIG.PUSH_MAX;
-    if (K !== undefined) CONFIG.PUSH_MAX = K;
-    try {
-      const sim = new L.Sim(CONFIG, rng(1));
-      sim.n = offsets.length + 1; sim.x[0] = 500; sim.y[0] = 500; sim.rho[0] = rho0;
-      offsets.forEach(([dx, dy], k) => { sim.x[k + 1] = 500 + dx; sim.y[k + 1] = 500 + dy; });
-      sim.step(1 / 60, twoWorld(w));
-      return [sim.vx[0], sim.vy[0]];
-    } finally { CONFIG.PUSH_MAX = old; }
+// ---- density force ---------------------------------------------------------
+// Particle 0 at (500,500), particle 1 at +d in x. Returns particle 0's velocity change from the density force alone
+// (the matrix force is cancelled by differencing against a run with strength 0). friction 0 so v = a*dt.
+function densPush(d, world, interaction) {
+  const run = (extra) => {
+    const sim = new L.Sim(CONFIG, rng(1));
+    sim.n = 2; sim.x[0] = 500; sim.y[0] = 500; sim.x[1] = 500 + d; sim.y[1] = 500;
+    sim.step(1 / 60, twoWorld(Object.assign({ radius: interaction || 100 }, extra)));
+    return sim.vx[0];
   };
-  const base = run({}), on = run(extra);
-  return [on[0] - base[0], on[1] - base[1]];
+  return run(world) - run({ densityRadius: world.densityRadius, densityStrength: 0 });
 }
 
-test('pairwise excess push points away from each specific neighbour, not the mean', () => {
-  const A = [30, 0], B = [0, 40];
-  const capped = { noMaxDensity: false, maxDensity: 4 };
-  const [ax, ay] = densDelta([A], 10, capped);
-  const [bx, by] = densDelta([B], 10, capped);
-  const [sx, sy] = densDelta([A, B], 10, capped);
-  assert.ok(ax < 0 && Math.abs(ay) < 1e-9, 'A is at +x: pushed along -x only');
-  assert.ok(by < 0 && Math.abs(bx) < 1e-9, 'B is at +y: pushed along -y only');
-  assert.ok(Math.abs(sx - ax) < 1e-9 && Math.abs(sy - by) < 1e-9, 'each neighbour contributes its own independent push');
-  // Expected magnitude: strength * dt * PUSH_MAX * ex / (ex + PUSH_SOFTEN) / rho * c, c = 1 well inside the radius.
-  const ex = 10 - 4, exp = 500 * (1 / 60) * CONFIG.PUSH_MAX * ex / (ex + CONFIG.PUSH_SOFTEN) / 10;
-  assert.ok(Math.abs(ax + exp) < 1e-6 * exp, 'magnitude matches the saturating law');
-});
-
-test('pairwise push does not cancel in a symmetric clump: opposite neighbours both repel', () => {
-  // The mean direction of two opposite neighbours is ~0, so the old single-vector push vanished here.
-  // Seeding the two OUTER particles over the cap, each is pushed away from the centre one.
-  const mk = (w) => {
-    const sim = new L.Sim(CONFIG, rng(1));
-    sim.n = 3; sim.x[0] = 500; sim.y[0] = 500; sim.x[1] = 530; sim.y[1] = 500; sim.x[2] = 470; sim.y[2] = 500;
-    sim.rho[1] = 10; sim.rho[2] = 10;
-    sim.step(1 / 60, twoWorld(w));
-    return sim;
-  };
-  const on = mk({ noMaxDensity: false, maxDensity: 4 }), base = mk({});
-  assert.ok(on.vx[1] > base.vx[1] && on.vx[2] < base.vx[2], 'pushed outward, away from the centre');
-});
-
-test('density push is exactly zero at or below the cap and when rho is unknown; scales with PUSH_MAX', () => {
-  const offs = [[30, 0], [20, 10], [25, -8]];
-  for (const cap of [10, 12, 50]) {
-    assert.deepEqual(densDelta(offs, 10, { noMaxDensity: false, maxDensity: cap }), [0, 0], 'rho <= cap -> no force (cap ' + cap + ')');
+test('density force follows S*(1 - d/R) away from the neighbour, exactly 0 at and beyond the edge', () => {
+  const S = 3, R = 60, k = 500 / 60;
+  for (const d of [1, 10, 30, 45, 59, 59.99]) {
+    const got = densPush(d, { densityRadius: R, densityStrength: S });
+    assert.ok(Math.abs(got - -S * (1 - d / R) * k) < 1e-3, `d=${d}: ${got}`); // neighbour at +x -> pushed to -x
   }
-  assert.deepEqual(densDelta(offs, 0, { noMaxDensity: false, maxDensity: 1 }), [0, 0], 'no stored rho (frame 1) -> no push');
-  assert.deepEqual(densDelta(offs, 10, { noMaxDensity: true, maxDensity: 1 }), [0, 0], '"no max" disables it');
-  const c = { noMaxDensity: false, maxDensity: 4 };
-  const d1 = densDelta(offs, 10, c, 10), d2 = densDelta(offs, 10, c, 20);
-  assert.ok(Math.abs(d2[0] - 2 * d1[0]) < 1e-4 && Math.abs(d2[1] - 2 * d1[1]) < 1e-4, 'linear in PUSH_MAX');
-  const more = densDelta(offs, 10, { noMaxDensity: false, maxDensity: 1 }, 10);
-  assert.ok(Math.hypot(...more) > Math.hypot(...d1), 'grows with the excess');
+  assert.equal(densPush(R, { densityRadius: R, densityStrength: S }), 0);
+  assert.equal(densPush(R + 5, { densityRadius: R, densityStrength: S }), 0);
 });
 
-test('density push saturates: total per-particle force is bounded as rho grows', () => {
-  // One-sided cluster of n neighbours (all at +x, within full-weight range) so the pushes add up; seeded rho = n, cap 10.
-  const total = (n) => {
-    const offs = [];
-    for (let k = 0; k < n; k++) offs.push([20 + (k % 7), (k % 5) - 2]);
-    return Math.hypot(...densDelta(offs, n, { noMaxDensity: false, maxDensity: 10 }));
-  };
-  const f20 = total(20), f40 = total(40), f160 = total(160);
-  assert.ok(f40 < 1.5 * f20, 'rho 4x cap < 1.5x force of rho 2x cap: ' + f40 + ' vs ' + f20);
-  const ceil = 500 / 60 * CONFIG.PUSH_MAX;
-  assert.ok(f160 < ceil && f160 > f40, 'bounded by the PUSH_MAX ceiling: ' + f160 + ' < ' + ceil);
-  assert.ok(total(11) < total(12) && total(10) === 0, 'smooth rise from zero at the cap');
+test('density force scales linearly with Density strength and is off at strength 0', () => {
+  const f = (S) => densPush(20, { densityRadius: 50, densityStrength: S });
+  assert.equal(f(0), 0);
+  assert.ok(Math.abs(f(4) - 4 * f(1)) < 1e-4 && Math.abs(f(10) - 10 * f(1)) < 1e-4);
 });
 
-test('density push is symmetric-crowd neutral and continuous across the radius edge', () => {
-  // A neighbour sliding across the radius edge must not change the push abruptly.
-  const push = (d) => {
-    const mk = (extra) => {
-      const sim = new L.Sim(CONFIG, rng(1));
-      sim.n = 3; sim.x[0] = 500; sim.y[0] = 500;
-      sim.x[1] = 540; sim.y[1] = 500; sim.x[2] = 500 + d; sim.y[2] = 540;
-      sim.step(1 / 60, twoWorld(extra));
-      return sim.vy[0];
-    };
-    return mk({ noMaxDensity: false, maxDensity: 1 }) - mk({});
-  };
-  const a = push(99.9), b = push(100.1);
-  assert.ok(Math.abs(a - b) < 0.5, `no popping at the edge (${a} vs ${b})`);
+test('density force is independent of the interaction radius and works when density radius is larger', () => {
+  const w = { densityRadius: 200, densityStrength: 2 };
+  const expect = -2 * (1 - 150 / 200) * 500 / 60;
+  // d = 150 is far outside every interaction radius below, and inside a 300 density radius (grid cell must grow).
+  for (const ir of [20, 70, 100, 190]) assert.ok(Math.abs(densPush(150, w, ir) - expect) < 1e-3, 'interaction ' + ir);
+  // inside the interaction radius the same extra force applies on top of the matrix force
+  assert.ok(Math.abs(densPush(15, w, 100) - -2 * (1 - 15 / 200) * 500 / 60) < 1e-3);
+  const big = { densityRadius: 300, densityStrength: 1 };
+  assert.ok(Math.abs(densPush(250, big, 30) - -(1 - 250 / 300) * 500 / 60) < 1e-3, 'radius 300 genuinely works');
 });
 
-test('sanitizeState defaults missing cap fields to "no max"; old saves load cleanly', () => {
+test('density force wraps across the world seam', () => {
+  const sim = new L.Sim(CONFIG, rng(1));
+  sim.n = 2; sim.x[0] = 5; sim.y[0] = 500; sim.x[1] = CONFIG.WORLD_W - 25; sim.y[1] = 500; // 30 apart through the seam
+  sim.step(1 / 60, twoWorld({ radius: 20, densityRadius: 100, densityStrength: 2 }));
+  assert.ok(sim.vx[0] > 0, 'neighbour is on the -x side through the seam, so push is +x');
+});
+
+test('density defaults and persistence round-trip; old maxDensity saves drop those fields', () => {
+  const d = L.defaultState().world;
+  assert.deepEqual([d.densityRadius, d.densityStrength], [25, 0]);
+  assert.ok(!('maxDensity' in d) && !('noMaxDensity' in d));
+  const t = L.sanitizeState(JSON.parse(JSON.stringify({ groups: [{}], matrix: [[0]], world: { densityRadius: 4000, densityStrength: 12345.5 } })));
+  assert.deepEqual([t.world.densityRadius, t.world.densityStrength], [4000, 12345.5], 'no ceiling');
+  const old = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { radius: 70, friction: 5, strength: 150, maxDensity: 40, noMaxDensity: false } });
+  assert.deepEqual([old.world.densityRadius, old.world.densityStrength], [25, 0]);
+  assert.ok(!('maxDensity' in old.world) && !('noMaxDensity' in old.world));
+  for (const bad of [0.5, -3, 'abc', null, NaN, Infinity, '']) {
+    const g = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { densityRadius: bad, densityStrength: bad } });
+    assert.equal(g.world.densityRadius, 25, 'radius ' + bad);
+    assert.equal(g.world.densityStrength, bad === 0.5 ? 0.5 : 0, 'strength ' + bad);
+  }
+  assert.equal(L.sanitizeState({ groups: [{}], matrix: [[0]], world: { densityStrength: 0 } }).world.densityStrength, 0);
+});
+
+test('sanitizeState: Max speed defaults to "no max"; garbage falls back', () => {
   const s = L.sanitizeState({ groups: [{ name: 'Ember', color: '#ff6b5b', count: 300 }], matrix: [[0.5]], world: { radius: 70, friction: 5, strength: 150 } });
-  assert.equal(s.world.noMaxDensity, true);
   assert.equal(s.world.noMaxSpeed, true);
-  assert.equal(s.world.maxDensity, CONFIG.DEFAULT_MAX_DENSITY);
   assert.equal(s.world.maxSpeed, CONFIG.DEFAULT_MAX_SPEED);
-  const t = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxDensity: false, maxDensity: 12.7, noMaxSpeed: false, maxSpeed: 9999 } });
-  assert.deepEqual([t.world.noMaxDensity, t.world.maxDensity, t.world.noMaxSpeed, t.world.maxSpeed], [false, 13, false, 9999]);
-  const big = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxDensity: false, maxDensity: 5000, noMaxSpeed: false, maxSpeed: 50000 } });
-  assert.deepEqual([big.world.noMaxDensity, big.world.maxDensity, big.world.noMaxSpeed, big.world.maxSpeed], [false, 5000, false, 50000], 'no ceiling');
+  const t = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxSpeed: false, maxSpeed: 50000 } });
+  assert.deepEqual([t.world.noMaxSpeed, t.world.maxSpeed], [false, 50000]);
   for (const bad of [0, 0.5, -3, 'abc', null, NaN, Infinity]) {
-    const g = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxDensity: false, maxDensity: bad, noMaxSpeed: false, maxSpeed: bad } });
-    assert.deepEqual([g.world.noMaxDensity, g.world.maxDensity, g.world.noMaxSpeed, g.world.maxSpeed], [true, CONFIG.DEFAULT_MAX_DENSITY, true, CONFIG.DEFAULT_MAX_SPEED], 'garbage -> no max: ' + bad);
+    const g = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxSpeed: false, maxSpeed: bad } });
+    assert.deepEqual([g.world.noMaxSpeed, g.world.maxSpeed], [true, CONFIG.DEFAULT_MAX_SPEED], 'garbage: ' + bad);
   }
-  const d = L.defaultState();
-  assert.equal(d.world.noMaxDensity && d.world.noMaxSpeed, true);
 });
 
 // ---- hold-to-reset defaults ---------------------------------------------------
@@ -413,86 +381,33 @@ test('old saves (no preset field) recognise shipped groups by name', () => {
   assert.equal(s.groups[1].defColor, '#654321');
 });
 
-test('max density cap 12 at factory defaults actually reduces crowding; cap off does not', () => {
-  const run = (cap) => {
-    const st = L.defaultState();
-    if (cap) { st.world.noMaxDensity = false; st.world.maxDensity = cap; }
-    const sim = new L.Sim(CONFIG, rng(7));
-    sim.sync(st.groups);
-    for (let s = 0; s < 600; s++) sim.step(1 / 60, st); // 10 sim-seconds
-    const R = st.world.radius, e = 0.1 * R;
-    let tot = 0;
-    for (let i = 0; i < sim.n; i++) {
-      for (let j = 0; j < sim.n; j++) {
-        if (i === j) continue;
-        let dx = Math.abs(sim.x[j] - sim.x[i]), dy = Math.abs(sim.y[j] - sim.y[i]);
-        if (dx > CONFIG.WORLD_W / 2) dx = CONFIG.WORLD_W - dx;
-        if (dy > CONFIG.WORLD_H / 2) dy = CONFIG.WORLD_H - dy;
-        const d = Math.hypot(dx, dy);
-        if (d < R) tot += Math.min(1, (R - d) / e);
-      }
-    }
-    assert.ok(Number.isFinite(tot));
-    return tot / sim.n;
-  };
-  assert.ok(run(12) < 18, 'capped: mean soft band density stays near the cap');
-  assert.ok(run(0) > 18, 'uncapped: clumps grow past it');
-});
-
-test('density cap 12 steady state: the tail collapses, not just the mean; loose cap and cap off behave', () => {
-  const run = (cap) => {
-    const st = L.defaultState();
-    if (cap) { st.world.noMaxDensity = false; st.world.maxDensity = cap; }
-    const sim = new L.Sim(CONFIG, rng(7));
-    sim.sync(st.groups);
-    let maxv = 0;
-    for (let s = 0; s < 600; s++) {
-      sim.step(1 / 60, st);
-      for (let i = 0; i < sim.n; i++) maxv = Math.max(maxv, Math.hypot(sim.vx[i], sim.vy[i]));
-    }
-    const R = st.world.radius, e = 0.1 * R, r = [];
-    for (let i = 0; i < sim.n; i++) {
-      let t = 0;
-      for (let j = 0; j < sim.n; j++) {
-        if (i === j) continue;
-        let dx = Math.abs(sim.x[j] - sim.x[i]), dy = Math.abs(sim.y[j] - sim.y[i]);
-        if (dx > CONFIG.WORLD_W / 2) dx = CONFIG.WORLD_W - dx;
-        if (dy > CONFIG.WORLD_H / 2) dy = CONFIG.WORLD_H - dy;
-        const d = Math.hypot(dx, dy);
-        if (d < R) t += Math.min(1, (R - d) / e);
-      }
-      r.push(t);
-    }
-    assert.ok(Number.isFinite(maxv));
-    r.sort((a, b) => a - b);
-    return { mean: r.reduce((a, b) => a + b, 0) / r.length, p90: r[Math.floor(r.length * 0.9)], max: r[r.length - 1], maxv };
-  };
-  const off = run(0), tight = run(12), loose = run(60);
-  assert.ok(tight.mean <= 13, 'mean at/just below the cap: ' + tight.mean);
-  assert.ok(tight.p90 <= 14, 'p90 collapsed (was 14-16 with the mean-vector push): ' + tight.p90);
-  assert.ok(tight.max <= 17, 'max collapsed (was 19-25): ' + tight.max);
-  assert.ok(tight.maxv < off.maxv * 5, 'smooth: peak speed same order as no cap: ' + tight.maxv + ' vs ' + off.maxv);
-  assert.ok(loose.mean > 20 && loose.max > 50, 'loose cap: big clusters survive: ' + JSON.stringify(loose));
-  assert.ok(off.mean > 18 && off.max > 50, 'cap off: clumps grow');
-});
-
-test('stress: strong self-attraction blob under a density cap settles (no boom-reform pulsing)', () => {
-  const run = (cap) => {
+test('stress: strong self-attracting blob with a strong density force settles (no boom-reform pulsing)', () => {
+  const run = (strength) => {
     const st = L.defaultState();
     st.groups[0].count = 1000; st.matrix[0][0] = 0.9;
-    if (cap) { st.world.noMaxDensity = false; st.world.maxDensity = cap; }
+    st.world.densityRadius = 40; st.world.densityStrength = strength;
     const sim = new L.Sim(CONFIG, rng(3));
     sim.sync(st.groups);
-    let peak = 0; const rhos = [];
-    for (let s = 0; s < 1200; s++) { // 20 sim-seconds
+    const spread = [], peaks = []; let peak = 0, nan = false;
+    for (let s = 0; s < 900; s++) { // 15 sim-seconds
       sim.step(1 / 60, st);
-      for (let i = 0; i < sim.n; i++) peak = Math.max(peak, Math.hypot(sim.vx[i], sim.vy[i]));
-      if (cap && s % 60 === 59) { let m = 0; for (let i = 0; i < sim.n; i++) m += sim.rho[i]; rhos.push(m / sim.n); }
+      for (let i = 0; i < sim.n; i++) { const v = Math.hypot(sim.vx[i], sim.vy[i]); if (!(v >= 0)) nan = true; peak = Math.max(peak, v); }
+      if (s % 60 === 59) { // per second: blob spread (rms distance to the first group's centroid, torus-unwrapped about particle 0) and peak speed
+        let m = 0; for (let i = 0; i < sim.n; i++) m = Math.max(m, Math.hypot(sim.vx[i], sim.vy[i]));
+        let cx = 0, cy = 0; const wrap = (d, L2) => (d > L2 / 2 ? d - L2 : d < -L2 / 2 ? d + L2 : d);
+        for (let i = 0; i < sim.n; i++) { cx += wrap(sim.x[i] - sim.x[0], CONFIG.WORLD_W); cy += wrap(sim.y[i] - sim.y[0], CONFIG.WORLD_H); }
+        cx /= sim.n; cy /= sim.n; let r2 = 0;
+        for (let i = 0; i < sim.n; i++) r2 += (wrap(sim.x[i] - sim.x[0], CONFIG.WORLD_W) - cx) ** 2 + (wrap(sim.y[i] - sim.y[0], CONFIG.WORLD_H) - cy) ** 2;
+        spread.push(Math.sqrt(r2 / sim.n)); peaks.push(m);
+      }
     }
-    return { peak, rhos };
+    assert.ok(!nan && Number.isFinite(peak), 'no NaN');
+    return { peak, spread, peaks };
   };
-  const off = run(0), on = run(40);
-  assert.ok(on.peak < 2 * off.peak, 'peak |v| within 2x of cap off: ' + on.peak + ' vs ' + off.peak);
-  const late = on.rhos.slice(-10), mean = late.reduce((a, b) => a + b) / late.length;
-  assert.ok(Math.max(...late) - Math.min(...late) < 0.1 * mean, 'late mean rho steady: ' + late.join(','));
+  const off = run(0), on = run(200);
+  assert.ok(on.peak < 2 * off.peak, `peak |v| not worse than density off: ${on.peak} vs ${off.peak}`);
+  const lateSpread = on.spread.slice(-5), lateV = on.peaks.slice(-5);
+  const mean = lateSpread.reduce((a, b) => a + b) / 5;
+  assert.ok(Math.max(...lateSpread) - Math.min(...lateSpread) < 0.15 * mean, 'late spread steady: ' + lateSpread.join(','));
+  assert.ok(Math.max(...lateV) < 0.35 * on.peak, 'late peak speed settled well below the early peak: ' + lateV.join(',') + ' vs ' + on.peak);
 });

@@ -114,10 +114,30 @@
         getDefault: () => defaultState().world[key],
       }));
     }
-    // Optional caps: a plain number input (no max attribute, no clamp: any value may be typed) plus a
-    // "no max" checkbox. While "no max" is on the cap is disabled in the sim, so the input is greyed out;
-    // unticking it enables the typed value.
-    const caps = [['maxDensity', 'noMaxDensity', 'Max density'], ['maxSpeed', 'noMaxSpeed', 'Max speed']];
+    // Density force: two plain number inputs (no max attribute, no clamp: any value may be typed). Strength 0 = off.
+    for (const [key, label, min] of [['densityRadius', 'Density radius', 1], ['densityStrength', 'Density strength', 0]]) {
+      const pair = document.createElement('div');
+      pair.className = 'ctl capctl';
+      pair.innerHTML = `<label>${label}</label><span class="holdhost"><input type="number" min="${min}" step="any"><span class="hold-fill"></span></span>`;
+      const host2 = pair.querySelector('.holdhost'), num = host2.firstChild;
+      num.value = state.world[key];
+      holdToReset(host2, host2.querySelector('.hold-fill'), () => {
+        state.world[key] = num.value = defaultState().world[key]; save();
+      });
+      num.addEventListener('input', () => {
+        if (num.value === '' || !Number.isFinite(+num.value) || +num.value < min) return; // mid-typing, ignore
+        state.world[key] = +num.value; save();
+      });
+      // Leaving the box with garbage restores the shipped value, same as sanitizeState.
+      num.addEventListener('blur', () => {
+        if (num.value !== '' && Number.isFinite(+num.value) && +num.value >= min) return;
+        state.world[key] = num.value = defaultState().world[key]; save();
+      });
+      host.appendChild(pair);
+    }
+    // Max speed: a plain number input plus a "no max" checkbox. While "no max" is on the cap is disabled
+    // in the sim, so the input is greyed out; unticking it enables the typed value.
+    const caps = [['maxSpeed', 'noMaxSpeed', 'Max speed']];
     for (const [key, flag, label] of caps) {
       const pair = document.createElement('div');
       pair.className = 'ctl capctl';

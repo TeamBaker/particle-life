@@ -42,31 +42,17 @@
       radius: { min: 20, max: 200, step: 1 },
       friction: { min: 0, max: 20, step: 0.1 },
       strength: { min: 0, max: 2000, step: 10 },
-      // maxDensity / maxSpeed are deliberately NOT here: they are plain typed numbers with no ceiling
-      // (see sanitizeState), so a user can set any cap they like.
+      // maxSpeed / densityRadius / densityStrength are deliberately NOT here: they are plain typed numbers with no
+      // ceiling (see sanitizeState), so a user can set any value they like.
     },
-    // Values a cap takes when the user first unticks "no max". Density 40 is ~3x the uniform average
-    // neighbour count at the default preset (~14), so only genuinely tight clumps get thinned.
-    // Speed 100 is roughly 3x the typical speed at the default strength/friction.
-    DEFAULT_MAX_DENSITY: 40,
+    // Value Max speed takes when the user first unticks "no max": roughly 3x the typical speed at the
+    // default strength/friction.
     DEFAULT_MAX_SPEED: 100,
 
-    // Density cap: the neighbour count is "soft" so it varies continuously. A neighbour counts fully
-    // when closer than (1 - DENSITY_EDGE_BAND) * radius and fades linearly to 0 at the radius, so a
-    // particle crossing the radius edge nudges the count by a fraction instead of popping by 1.
-    // The count never exceeds the true integer count, so no push occurs at or below the cap.
-    DENSITY_EDGE_BAND: 0.1,
-    // Pairwise excess repulsion with SATURATING pressure: when a particle's (previous-step) soft count rho exceeds
-    // the cap, EACH neighbour pushes it away along (p - q) with magnitude
-    //   PUSH_MAX * excess / (excess + PUSH_SOFTEN) / rho * membership,   excess = rho - cap.
-    // Summed over ~rho neighbours the per-particle push is ~PUSH_MAX * excess / (excess + PUSH_SOFTEN): linear
-    // (slope PUSH_MAX / PUSH_SOFTEN) for small excess, so tight knots still dissolve, but it approaches a bounded
-    // ceiling PUSH_MAX instead of growing forever. WHY: an unbounded push bombs a big, strongly self-attracting blob
-    // apart, inertia overshoots, attraction re-compacts it, repeat (an undamped boom-reform pulse). Like a real
-    // fluid, the pressure must stay bounded. Smooth: 0 at excess 0, no kinks. Force units (scaled by `strength`).
-    // PUSH_SOFTEN = the excess at which the push is half of PUSH_MAX.
-    PUSH_MAX: 480,
-    PUSH_SOFTEN: 5,
+    // Density force: every pair closer than densityRadius pushes apart with densityStrength * (1 - d/densityRadius).
+    // Strength 0 = off, so the shipped physics is unchanged. Radius is independent of the interaction radius.
+    DEFAULT_DENSITY_RADIUS: 25,
+    DEFAULT_DENSITY_STRENGTH: 0,
 
     // Hold-to-reset gesture: press this long without moving more than HOLD_MOVE_PX to reset a value.
     HOLD_MS: 600,
@@ -129,8 +115,8 @@
       groups, matrix,
       world: {
         radius: 70, friction: 5, strength: 150,
-        maxDensity: CONFIG.DEFAULT_MAX_DENSITY, maxSpeed: CONFIG.DEFAULT_MAX_SPEED,
-        noMaxDensity: true, noMaxSpeed: true, // shipped behaviour: both caps off
+        maxSpeed: CONFIG.DEFAULT_MAX_SPEED, noMaxSpeed: true, // shipped behaviour: cap off
+        densityRadius: CONFIG.DEFAULT_DENSITY_RADIUS, densityStrength: CONFIG.DEFAULT_DENSITY_STRENGTH,
       },
     };
   }
@@ -224,18 +210,19 @@
       });
       const L = CONFIG.WORLD_LIMITS, d = defaultState().world, w = raw.world || {};
       const pick = (k) => (Number.isFinite(+w[k]) ? clamp(+w[k], L[k].min, L[k].max) : d[k]);
-      // Caps are off unless the save explicitly says otherwise (old saves have no such fields). They have
+      // Max speed is off unless the save explicitly says otherwise (old saves have no such field). It has
       // no upper bound, so only validity is checked: a non-finite or < 1 value is garbage and falls back
       // to the shipped "no max" state with the default number.
-      const capOk = (k) => Number.isFinite(+w[k]) && +w[k] >= 1;
-      const cap = (k, flag) => (capOk(k) ? [+w[k], w[flag] !== false] : [d[k], true]);
-      const [maxDensity, noMaxDensity] = cap('maxDensity', 'noMaxDensity');
-      const [maxSpeed, noMaxSpeed] = cap('maxSpeed', 'noMaxSpeed');
+      const capOk = Number.isFinite(+w.maxSpeed) && +w.maxSpeed >= 1;
+      const [maxSpeed, noMaxSpeed] = capOk ? [+w.maxSpeed, w.noMaxSpeed !== false] : [d.maxSpeed, true];
+      // Density values are unbounded too; garbage (non-finite, radius < 1, strength < 0) takes the shipped default.
+      // Old saves' maxDensity / noMaxDensity are simply not copied.
+      const num = (k, min) => (w[k] !== null && w[k] !== '' && Number.isFinite(+w[k]) && +w[k] >= min ? +w[k] : d[k]);
       return {
         groups, matrix,
         world: {
           radius: pick('radius'), friction: pick('friction'), strength: pick('strength'),
-          maxDensity: Math.round(maxDensity), maxSpeed, noMaxDensity, noMaxSpeed,
+          maxSpeed, noMaxSpeed, densityRadius: num('densityRadius', 1), densityStrength: num('densityStrength', 0),
         },
       };
     } catch (e) {
@@ -360,10 +347,6 @@
       this.sx = new Float64Array(cap);
       this.sy = new Float64Array(cap);
       this.st = new Uint8Array(cap);
-      // Soft neighbour count from the PREVIOUS step, per particle (indexed like x/y). The pairwise density
-      // push needs rho mid-loop, but rho is only complete after the loop; one frame of lag is invisible for
-      // a slow pressure effect and avoids a second grid pass. 0 = unknown -> no push (frame 1, new spawns).
-      this.rho = new Float32Array(cap);
       this.n = 0;
       this.grid = new Grid();
     }
@@ -374,7 +357,6 @@
       this.y[i] = this.rng() * this.cfg.WORLD_H;
       this.vx[i] = 0; this.vy[i] = 0;
       this.type[i] = t;
-      this.rho[i] = 0;
     }
 
     /** Makes per-group particle counts equal the model's, in place. Safe to call every frame. */
@@ -401,7 +383,6 @@
       this.x[i] = this.x[l]; this.y[i] = this.y[l];
       this.vx[i] = this.vx[l]; this.vy[i] = this.vy[l];
       this.type[i] = this.type[l];
-      this.rho[i] = this.rho[l];
     }
 
     /** Drops all particles of group idx and shifts higher type ids down, mirroring model removeGroup. */
@@ -418,7 +399,7 @@
       for (let i = 0; i < this.n; i++) {
         this.x[i] = this.rng() * this.cfg.WORLD_W;
         this.y[i] = this.rng() * this.cfg.WORLD_H;
-        this.vx[i] = 0; this.vy[i] = 0; this.rho[i] = 0;
+        this.vx[i] = 0; this.vy[i] = 0;
       }
     }
 
@@ -435,22 +416,24 @@
       const beta = cfg.REPEL_CORE, coreD = beta * rmax, kCore = 1 / coreD;
       const midD = ((1 + beta) / 2) * rmax, kLobe = 2 / ((1 - beta) * rmax);
       const strength = state.world.strength, damp = Math.exp(-state.world.friction * dt);
-      // A cap is active only when its "no max" flag is explicitly false and the value is usable,
+      // Max speed is active only when its "no max" flag is explicitly false and the value is usable,
       // so worlds without these fields (older callers, tests) behave exactly as before.
       const wd = state.world;
-      const dCap = wd.noMaxDensity === false && Number.isFinite(+wd.maxDensity) ? +wd.maxDensity : Infinity;
       const vCap = wd.noMaxSpeed === false && Number.isFinite(+wd.maxSpeed) ? +wd.maxSpeed : Infinity;
-      const densOn = dCap !== Infinity, edgeD = cfg.DENSITY_EDGE_BAND * rmax, pushMax = cfg.PUSH_MAX, pushSoft = cfg.PUSH_SOFTEN;
+      // Density force: independent of the interaction radius, so the neighbour query must reach the larger of
+      // the two (the grid cell is >= the query radius). The 3x3 scheme caps it at world/3 like rmax. When
+      // strength is 0 the query stays at rmax, so the default physics and cost are untouched.
+      const dStr = Number.isFinite(+wd.densityStrength) ? +wd.densityStrength : 0;
+      const densOn = dStr > 0 && Number.isFinite(+wd.densityRadius) && +wd.densityRadius > 0;
+      const rd = densOn ? Math.min(+wd.densityRadius, W / 3, H / 3) : 0, rd2 = rd * rd, invRd = densOn ? 1 / rd : 0;
+      const qr = Math.max(rmax, rd), qr2 = qr * qr;
 
       // Flatten each frame so matrix edits land on the very next step.
       const M = new Float64Array(G * G);
       for (let a = 0; a < G; a++) for (let b = 0; b < G; b++) M[a * G + b] = clamp(+state.matrix[a][b] || 0, -1, 1);
 
-      const { x, y, vx, vy, type, grid, sx, sy, st, rho: rhoPrev } = this;
-      // Cap switched off: forget stale counts so re-enabling later cannot push on old data.
-      if (!densOn && this._rhoLive) { rhoPrev.fill(0, 0, n); this._rhoLive = false; }
-      if (densOn) this._rhoLive = true;
-      grid.build(x, y, n, rmax, W, H);
+      const { x, y, vx, vy, type, grid, sx, sy, st } = this;
+      grid.build(x, y, n, qr, W, H);
       const { cols, rows, cellStart, order } = grid;
       const scratch = grid._scratch;
       for (let p = 0; p < n; p++) { const i = order[p]; sx[p] = x[i]; sy[p] = y[i]; st[p] = type[i]; }
@@ -465,33 +448,26 @@
           for (let p = s0; p < e0; p++) {
             const xi = sx[p], yi = sy[p], row = st[p] * G;
             const i = order[p];
-            let fx = 0, fy = 0, rho = 0; // rho = soft neighbour count this step
-            // Per-pair excess push strength from last step's rho (0 at or below the cap -> exactly no force).
-            const rp = densOn ? rhoPrev[i] : 0;
-            const ex = rp - dCap;
-            const pk = ex > 0 ? pushMax * ex / (ex + pushSoft) / rp : 0;
+            let fx = 0, fy = 0;
             for (let k = 0; k < nc; k++) {
               const cell = scratch[k], ox = shiftX[k], oy = shiftY[k];
               for (let q = cellStart[cell], qe = cellStart[cell + 1]; q < qe; q++) {
                 if (q === p) continue;
                 let dx = sx[q] - xi + ox, dy = sy[q] - yi + oy;
                 let d2 = dx * dx + dy * dy;
-                if (d2 >= rmax2) continue;
+                if (d2 >= qr2) continue;
                 if (d2 < 1e-12) { dx = p < q ? 1e-3 : -1e-3; dy = 0; d2 = 1e-6; } // exact overlap: pick a side deterministically
                 const d = Math.sqrt(d2), invd = 1 / d;
-                // s = force/d, so dx*s is the force component along dx
-                const s = d < coreD ? kCore - invd : M[row + st[q]] * (invd - kLobe * Math.abs(1 - midD * invd));
-                fx += dx * s; fy += dy * s;
-                if (densOn) {
-                  const c = Math.min(1, (rmax - d) / edgeD); // soft membership, see DENSITY_EDGE_BAND
-                  rho += c;
-                  // Push p directly away from THIS neighbour. A single mean-direction push cancels at a
-                  // clump's centre and leaves cores intact; per-pair pushes cannot cancel that way.
-                  if (pk > 0) { const w = pk * c * invd; fx -= dx * w; fy -= dy * w; }
+                if (d2 < rmax2) {
+                  // s = force/d, so dx*s is the force component along dx
+                  const s = d < coreD ? kCore - invd : M[row + st[q]] * (invd - kLobe * Math.abs(1 - midD * invd));
+                  fx += dx * s; fy += dy * s;
                 }
+                // Linear falloff, exactly 0 at the edge. Push is along (p - q) = -dx; magnitude dStr*(1 - d/rd),
+                // folded into dx units: dx * invd * dStr * (1 - d/rd) = dx * dStr * (invd - 1/rd).
+                if (d2 < rd2) { const w = dStr * (invd - invRd); fx -= dx * w; fy -= dy * w; }
               }
             }
-            if (densOn) rhoPrev[i] = rho;
             let nvx = vx[i] * damp + fx * strength * dt, nvy = vy[i] * damp + fy * strength * dt;
             if (vCap !== Infinity) {
               const v2 = nvx * nvx + nvy * nvy;

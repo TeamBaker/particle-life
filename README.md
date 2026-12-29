@@ -23,21 +23,23 @@ to share on your LAN). The server is a static file server for `public/` only. Po
 - **Groups**: rename, recolor, set count (0-1000), or remove (deletes the particles and its matrix
   row/column; destructive, undo by resetting). **Add group** appends a group with 200 particles,
   all cross cells 0 and a mildly negative self cell (-0.1).
-- **World**: interaction radius, friction, force strength, plus two optional caps, **Max density** and
-  **Max speed**, each with a **no max** checkbox. Both ship as "no max" (off), so the default physics is
-  unchanged. Each is a plain number input with no upper limit (type 5000 or 50000 if you like; anything
-  non-numeric or below 1 falls back to "no max"). Unticking "no max" enables the typed value; the
-  starting values are 40 neighbours (whole numbers) and 100 world units/s.
-  - Max density: the most OTHER particles allowed within one interaction radius of a particle. Above it,
-    EACH of its neighbours pushes it directly away (pairwise repulsion), so dense knots dissolve from the
-    inside instead of only eroding at the surface.
-  - Max speed: velocity magnitude is clamped to the cap (direction kept); nothing else changes.
+- **World**: interaction radius, friction, force strength, **Density radius**, **Density strength** and an
+  optional **Max speed** cap.
+  - Density radius / Density strength: plain number inputs with no upper limit (radius min 1, strength min 0).
+    Every pair of particles closer than Density radius pushes apart; Density strength 0 (the shipped
+    default, radius 25) turns the force off, so the default physics is unchanged. It is independent of the
+    interaction radius and the matrix. See "Physics" below. A huge radius costs performance by design
+    (more neighbour pairs per particle), not a bug; the effective radius tops out at a third of the world
+    height (333 units) because the spatial grid needs at least 3 cells per axis.
+  - Max speed has a **no max** checkbox (shipped ticked = off) and, like the above, a plain number input
+    with no upper limit; non-numeric or below 1 falls back to "no max". Unticking enables the typed value (starts at 100).
+    Velocity magnitude is clamped to the cap (direction kept); nothing else changes.
 - **Hold to reset**: press and hold ~600 ms without moving on a matrix cell, group count slider, group
-  color swatch, world slider or Max density / Max speed number input to reset it to its default (a fill charges, then flashes). Moving more
+  color swatch, world slider or Density radius / Density strength / Max speed number input to reset it to its default (a fill charges, then flashes). Moving more
   than a few pixels cancels the hold and the normal drag takes over. Defaults: matrix cell = the preset's
   value for that pair (user-added groups: cross 0, self -0.1); count = 300 (preset groups) / 200
   (user-added); color = the preset color / the color the group was created with; Radius 70, Friction 5,
-  Strength 150; Max density / Max speed = "no max" ticked (their value also returns to 40 / 100).
+  Strength 150; Density radius 25, Density strength 0; Max speed = "no max" ticked (its value also returns to 100).
   Name fields and the number boxes beside sliders are not hold targets. Works while paused. On a color swatch a quick click
   still opens the picker; a hold-reset does not.
 - **Sim**: pause/play (space), re-scatter positions, reset to the shipped preset (also clears saved state).
@@ -62,20 +64,13 @@ physics constants are the World sliders.
   `matrix * (1 - |2r - 1 - 0.3| / 0.7)` out to r=1, then 0. Both joins are exactly 0, so the force is continuous.
 - `strength`: acceleration (world units/s^2) at |force| = 1. No other multiplier is applied.
 - `friction`: velocity damping rate (1/s), `v *= exp(-friction * dt)`.
-- Max density (`DENSITY_EDGE_BAND`, `PUSH_MAX`, `PUSH_SOFTEN`): the neighbour count is soft, so it changes
-  continuously (a neighbour counts 1 inside `(1-0.1)*radius` and fades linearly to 0 at the radius; it is
-  never above the true integer count, so there is exactly no extra force at or below the cap). With
-  `rho` the soft count (taken from the PREVIOUS step, so no extra grid pass; frame 1 has no push), every
-  neighbour `q` within the radius adds to particle `p` the force
-  `PUSH_MAX * ex / (ex + PUSH_SOFTEN) / rho * c` along `(p - q)/|p - q|`, with `ex = rho - cap` and `c` the soft
-  membership weight. Summed over ~`rho` neighbours that is `PUSH_MAX * ex / (ex + PUSH_SOFTEN)`: ~linear
-  (slope `PUSH_MAX / PUSH_SOFTEN` = 96 force units per excess neighbour) near the cap, so tight knots dissolve, but
-  **saturating** at a ceiling of `PUSH_MAX` (480) force units however dense the clump gets (`PUSH_SOFTEN` = 5 is the
-  excess at which it is half of that). The pressure is bounded like a real fluid's: an unbounded push pressure-bombed
-  big, strongly self-attracting blobs apart and they re-compacted in an undamped boom-reform pulse. Scaled by
-  `strength` like any force. Tuned headlessly: at cap 12 the factory steady state is mean ~11, p90 ~13, max ~16;
-  one group at self 0.9 x 1000 particles with cap 40 settles at mean rho ~29 with peak |v| ~1360 vs ~3080 cap off.
-  It is per pair because one push along the crowd's mean direction cancels at a clump's centre and leaves cores intact.
+- Density force (`densityRadius` R, `densityStrength` S in the World settings): each pair at distance `d < R`
+  pushes the two particles apart along `(p - q)` with magnitude `S * (1 - d / R)`: linear falloff, exactly 0 at
+  the edge, no jump. Scaled by `strength` like any force, independent of the interaction radius and matrix, and
+  added to (not instead of) the universal short-range repulsion. R may exceed the interaction radius: the
+  neighbour query then uses the larger of the two (so the grid cost grows with R, by design). S = 0 skips it
+  entirely. The force is bounded per pair, so a big, strongly self-attracting blob thins out and settles
+  instead of the old density cap's boom-reform pulsing.
 - Max speed: after the velocity update, `|v|` above the cap is rescaled to the cap.
 - Timestep: one step per frame with `dt` = real frame time clamped to `[MIN_DT, MAX_DT]` = `[1/240, 1/30]` s,
   so a backgrounded tab cannot cause an explosive step.
