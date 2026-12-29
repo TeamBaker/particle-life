@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Particle Life</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- Icon sprite: all icons are inline SVG, no emoji, no external assets. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z" fill="currentColor"/></symbol>
+  <symbol id="i-scatter" viewBox="0 0 24 24"><g fill="currentColor"><circle cx="6" cy="7" r="2"/><circle cx="17" cy="5.5" r="2"/><circle cx="12" cy="12.5" r="2"/><circle cx="5.5" cy="18" r="2"/><circle cx="18.5" cy="17" r="2"/></g></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.6-5.9M4 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+</svg>
+
+<div id="app">
+  <main id="stage">
+    <canvas id="world" aria-label="Particle simulation"></canvas>
+    <div id="hud" role="status" aria-live="off"><span id="hud-fps">-- fps</span><span id="hud-count">0 particles</span><span id="hud-state"></span></div>
+  </main>
+
+  <aside id="panel">
+    <section>
+      <h2>Sim</h2>
+      <div class="btnrow">
+        <button id="btn-pause" type="button" title="Pause / play (space)"><svg class="ico"><use href="#i-pause"/></svg><span>Pause</span></button>
+        <button id="btn-scatter" type="button" title="Randomize all positions"><svg class="ico"><use href="#i-scatter"/></svg><span>Re-scatter</span></button>
+        <button id="btn-reset" type="button" title="Restore the shipped preset and clear saved state"><svg class="ico"><use href="#i-reset"/></svg><span>Reset preset</span></button>
+      </div>
+      <p id="storage-note" class="note" hidden></p>
+    </section>
+
+    <section>
+      <h2>World</h2>
+      <div id="world-controls"></div>
+    </section>
+
+    <section>
+      <div class="h-row">
+        <h2>Groups</h2>
+        <button id="btn-add" type="button" class="small"><svg class="ico"><use href="#i-plus"/></svg><span>Add group</span></button>
+      </div>
+      <div id="groups"></div>
+    </section>
+
+    <section>
+      <h2>Matrix</h2>
+      <p class="note">Row is pulled by column. +1 pull, -1 push. Drag a cell, arrow keys to nudge, double-click to zero.</p>
+      <div id="matrix-wrap"><div id="matrix"></div></div>
+    </section>
+  </aside>
+</div>
+<script src="life.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

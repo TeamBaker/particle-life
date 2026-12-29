@@ -1,0 +1,244 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const L = require('../public/life.js');
+const { CONFIG } = L;
+
+function rng(seed) { // deterministic so failures reproduce
+  return function () {
+    seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test('force: repels at close range for every matrix value', () => {
+  for (const a of [-1, -0.5, 0, 0.5, 1]) {
+    for (let r = 0.001; r < CONFIG.REPEL_CORE - 1e-6; r += 0.01) {
+      assert.ok(L.force(r, a) < 0, `r=${r} a=${a} should repel`);
+    }
+  }
+  assert.equal(L.force(0, 1), -1);
+});
+
+test('force: core repulsion is independent of the matrix value', () => {
+  assert.equal(L.force(0.1, 1), L.force(0.1, -1));
+});
+
+test('force: continuous on [0,1+] and zero at both joins and beyond range', () => {
+  const beta = CONFIG.REPEL_CORE;
+  for (const a of [-1, 0.3, 1]) {
+    assert.ok(Math.abs(L.force(beta, a)) < 1e-12, 'zero at core edge');
+    assert.ok(Math.abs(L.force(1, a)) < 1e-12, 'zero at radius');
+    assert.equal(L.force(1.5, a), 0);
+    // Lipschitz bound: slope is at most max(1/beta, 2a/(1-beta)) so no jumps anywhere.
+    const h = 1e-4, maxSlope = Math.max(1 / beta, 2 / (1 - beta)) * 1.01;
+    for (let r = 0; r < 1.1; r += h) {
+      assert.ok(Math.abs(L.force(r + h, a) - L.force(r, a)) <= maxSlope * h + 1e-12, `jump near r=${r}`);
+    }
+  }
+});
+
+test('force: sign outside core follows the matrix value', () => {
+  const mid = (1 + CONFIG.REPEL_CORE) / 2;
+  assert.ok(L.force(mid, 0.7) > 0);
+  assert.ok(L.force(mid, -0.7) < 0);
+  assert.equal(L.force(mid, 0), 0);
+});
+
+test('matrix is asymmetric: A pulled by B does not pull B toward A', () => {
+  const state = {
+    groups: [{ name: 'A', color: '#fff', count: 0 }, { name: 'B', color: '#fff', count: 0 }],
+    matrix: [[0, 1], [0, 0]], // A is pulled by B only
+    world: { radius: 100, friction: 1, strength: 500 },
+  };
+  state.matrix[0][1] = 1;
+  assert.equal(state.matrix[1][0], 0);
+  const sim = new L.Sim(CONFIG, rng(1));
+  sim.n = 2;
+  sim.x[0] = 500; sim.y[0] = 500; sim.type[0] = 0; // A
+  sim.x[1] = 560; sim.y[1] = 500; sim.type[1] = 1; // B, in the attraction lobe (r=0.6)
+  sim.vx.fill(0); sim.vy.fill(0);
+  sim.step(1 / 60, state);
+  assert.ok(sim.vx[0] > 0, 'A accelerates toward B');
+  assert.equal(sim.vx[1], 0, 'B feels nothing from A (cell B,A = 0)');
+  state.matrix[0][1] = 0; state.matrix[1][0] = 1; // flip: now only B chases A
+  sim.vx.fill(0);
+  sim.step(1 / 60, state);
+  assert.equal(sim.vx[0], 0);
+  assert.ok(sim.vx[1] < 0);
+});
+
+test('spatial hash returns the same neighbours as brute force (incl. wraparound)', () => {
+  const W = 400, H = 300, radius = 60, n = 250, r = rng(7);
+  const x = new Float32Array(n), y = new Float32Array(n);
+  for (let i = 0; i < n; i++) { x[i] = r() * W; y[i] = r() * H; }
+  // force some pairs across the seams
+  x[0] = 2; y[0] = 3; x[1] = W - 4; y[1] = H - 5;
+  const g = new L.Grid();
+  g.build(x, y, n, radius, W, H);
+  assert.ok(g.cols >= 3 && g.rows >= 3);
+  for (let i = 0; i < n; i++) {
+    const brute = [];
+    for (let j = 0; j < n; j++) {
+      if (j === i) continue;
+      let dx = Math.abs(x[j] - x[i]), dy = Math.abs(y[j] - y[i]);
+      dx = Math.min(dx, W - dx); dy = Math.min(dy, H - dy);
+      if (dx * dx + dy * dy < radius * radius) brute.push(j);
+    }
+    assert.deepEqual(g.query(i, x, y, radius, W, H).sort((a, b) => a - b), brute, `particle ${i}`);
+  }
+  assert.ok(g.query(0, x, y, radius, W, H).includes(1), 'seam pair found');
+});
+
+test('spatial hash with a tiny grid (<3 cells) does not double count', () => {
+  const W = 100, H = 100, radius = 60, n = 40, r = rng(3);
+  const x = new Float32Array(n), y = new Float32Array(n);
+  for (let i = 0; i < n; i++) { x[i] = r() * W; y[i] = r() * H; }
+  const g = new L.Grid(); g.build(x, y, n, radius, W, H);
+  for (let i = 0; i < n; i++) {
+    const res = g.query(i, x, y, radius, W, H);
+    assert.equal(new Set(res).size, res.length);
+  }
+});
+
+function assertSquare(state) {
+  const n = state.groups.length;
+  assert.equal(state.matrix.length, n);
+  for (const row of state.matrix) assert.equal(row.length, n);
+}
+
+test('addGroup grows the matrix: new cross cells neutral, self mildly negative', () => {
+  const s = L.defaultState();
+  const before = JSON.stringify(s.matrix);
+  const i = L.addGroup(s);
+  assert.equal(i, 5);
+  assertSquare(s);
+  assert.equal(s.groups[i].count, CONFIG.NEW_GROUP_COUNT);
+  assert.match(s.groups[i].color, /^#[0-9a-f]{6}$/);
+  for (let k = 0; k < i; k++) { assert.equal(s.matrix[i][k], 0); assert.equal(s.matrix[k][i], 0); }
+  assert.ok(s.matrix[i][i] < 0 && s.matrix[i][i] >= -0.3);
+  assert.equal(JSON.stringify(s.matrix.slice(0, 5).map((r) => r.slice(0, 5))), before, 'old cells untouched');
+  assert.equal(new Set(s.groups.map((g) => g.name)).size, s.groups.length, 'unique names');
+});
+
+test('removeGroup drops row+column and keeps remaining values aligned', () => {
+  const s = L.defaultState();
+  const orig = s.matrix.map((r) => r.slice());
+  assert.ok(L.removeGroup(s, 2));
+  assertSquare(s);
+  assert.equal(s.groups.length, 4);
+  const keep = [0, 1, 3, 4];
+  keep.forEach((a, ia) => keep.forEach((b, ib) => assert.equal(s.matrix[ia][ib], orig[a][b])));
+  assert.equal(L.removeGroup(s, 99), false);
+  assert.equal(L.removeGroup(s, -1), false);
+  while (s.groups.length) L.removeGroup(s, 0);
+  assert.deepEqual(s.matrix, []);
+  assert.equal(L.addGroup(s), 0); // add after emptying still works
+  assertSquare(s);
+});
+
+test('sim particles follow add/remove group and count edits in place', () => {
+  const s = L.defaultState();
+  const sim = new L.Sim(CONFIG, rng(5));
+  sim.sync(s.groups);
+  const count = (t) => { let c = 0; for (let i = 0; i < sim.n; i++) if (sim.type[i] === t) c++; return c; };
+  assert.equal(sim.n, 1500);
+  s.groups[1].count = 10; sim.sync(s.groups);
+  assert.equal(count(1), 10); assert.equal(count(0), 300);
+  s.groups[1].count = 500; sim.sync(s.groups);
+  assert.equal(count(1), 500);
+  sim.removeGroup(0); L.removeGroup(s, 0);
+  assert.equal(sim.n, 4 * 300 + 200);
+  for (let t = 0; t < 4; t++) assert.equal(count(t), s.groups[t].count);
+  for (let i = 0; i < sim.n; i++) assert.ok(sim.type[i] < s.groups.length);
+  for (let k = 0; k < 5; k++) sim.step(1 / 60, s); // no crash after removal
+  const t = L.addGroup(s); sim.sync(s.groups);
+  assert.equal(count(t), CONFIG.NEW_GROUP_COUNT);
+});
+
+test('sim stays finite, in-bounds and survives a huge frame gap', () => {
+  const s = L.defaultState();
+  const sim = new L.Sim(CONFIG, rng(9));
+  sim.sync(s.groups);
+  for (let k = 0; k < 30; k++) sim.step(k === 10 ? 30 : 1 / 60, s); // 30s tab-switch spike
+  for (let i = 0; i < sim.n; i++) {
+    assert.ok(Number.isFinite(sim.x[i] + sim.y[i] + sim.vx[i] + sim.vy[i]));
+    assert.ok(sim.x[i] >= 0 && sim.x[i] <= CONFIG.WORLD_W && sim.y[i] >= 0 && sim.y[i] <= CONFIG.WORLD_H);
+  }
+});
+
+test('sanitizeState rejects garbage and clamps out-of-range values', () => {
+  assert.equal(L.sanitizeState(null), null);
+  assert.equal(L.sanitizeState({ groups: [{}], matrix: [] }), null);
+  assert.equal(L.sanitizeState({ groups: [{}], matrix: [[1, 2]] }), null);
+  const s = L.sanitizeState({ groups: [{ name: 'x', color: 'red', count: 99999 }], matrix: [[5]], world: { radius: -3 } });
+  assert.equal(s.groups[0].count, CONFIG.MAX_COUNT);
+  assert.equal(s.groups[0].color, '#888888');
+  assert.equal(s.matrix[0][0], 1);
+  assert.equal(s.world.radius, CONFIG.WORLD_LIMITS.radius.min);
+  const d = L.defaultState();
+  assert.deepEqual(L.sanitizeState(JSON.parse(JSON.stringify(d))), d);
+});
+
+// Headless stand-in for "watch the canvas for 15 s": measures structure, not pixels.
+test('default preset forms moving structures within 15 s (not gas, blob or frozen)', () => {
+  const s = L.defaultState();
+  const sim = new L.Sim(CONFIG, rng(1));
+  sim.sync(s.groups);
+  const start = { x: Float32Array.from(sim.x.subarray(0, sim.n)), y: Float32Array.from(sim.y.subarray(0, sim.n)) };
+  for (let k = 0; k < 15 * 60; k++) sim.step(1 / 60, s);
+  const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H, n = sim.n, link = s.world.radius * 0.45;
+  const g = new L.Grid(); g.build(sim.x, sim.y, n, link, W, H);
+  const parent = Int32Array.from({ length: n }, (_, i) => i);
+  const find = (a) => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+  for (let i = 0; i < n; i++) for (const j of g.query(i, sim.x, sim.y, link, W, H)) parent[find(i)] = find(j);
+  const sizes = new Map();
+  for (let i = 0; i < n; i++) sizes.set(find(i), (sizes.get(find(i)) || 0) + 1);
+  const big = [...sizes.values()].filter((v) => v >= 15);
+  const largest = Math.max(...sizes.values()) / n;
+  const inStructures = big.reduce((a, b) => a + b, 0) / n;
+  let speed = 0; for (let i = 0; i < n; i++) speed += Math.hypot(sim.vx[i], sim.vy[i]);
+  speed /= n;
+  assert.ok(big.length >= 3, `expected several structures, got ${big.length}`);
+  assert.ok(inStructures > 0.6, `most particles should be in structures, got ${inStructures}`);
+  assert.ok(largest < 0.4, `no single blob, largest=${largest}`);
+  assert.ok(speed > 5, `must not be frozen, speed=${speed}`);
+  assert.ok(speed < 300, `must not be jittering wildly, speed=${speed}`);
+});
+
+test('optimised hot loop matches the reference force() at many distances', () => {
+  const radius = 90, strength = 400, dt = 1 / 60;
+  for (const a of [-1, -0.4, 0.8]) {
+    for (let d = 2; d < 100; d += 3.7) {
+      const state = {
+        groups: [{ name: 'A', color: '#fff', count: 0 }, { name: 'B', color: '#fff', count: 0 }],
+        matrix: [[0, a], [0, 0]], world: { radius, friction: 0, strength },
+      };
+      const sim = new L.Sim(CONFIG, rng(1));
+      sim.n = 2;
+      sim.x[0] = 700; sim.y[0] = 400; sim.type[0] = 0;
+      sim.x[1] = 700 + d; sim.y[1] = 400; sim.type[1] = 1;
+      sim.vx.fill(0); sim.vy.fill(0);
+      sim.step(dt, state);
+      // force > 0 pulls A toward B (+x)
+      const expected = L.force(d / radius, a) * strength * dt;
+      assert.ok(Math.abs(sim.vx[0] - expected) < 1e-3 * Math.max(1, Math.abs(expected)) + 1e-3, `d=${d} a=${a}: ${sim.vx[0]} vs ${expected}`);
+    }
+  }
+});
+
+test('particles interact across the world seam (torus)', () => {
+  const state = {
+    groups: [{ name: 'A', color: '#fff', count: 0 }, { name: 'B', color: '#fff', count: 0 }],
+    matrix: [[0, 1], [0, 0]], world: { radius: 100, friction: 0, strength: 500 },
+  };
+  const sim = new L.Sim(CONFIG, rng(1));
+  sim.n = 2;
+  sim.x[0] = 10; sim.y[0] = 500; sim.type[0] = 0;
+  sim.x[1] = CONFIG.WORLD_W - 50; sim.y[1] = 500; sim.type[1] = 1; // 60 away through the seam
+  sim.vx.fill(0); sim.vy.fill(0);
+  sim.step(1 / 60, state);
+  assert.ok(sim.vx[0] < 0, 'A is pulled left, through the left edge, toward B');
+});
