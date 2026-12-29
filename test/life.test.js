@@ -350,3 +350,29 @@ test('old saves (no preset field) recognise shipped groups by name', () => {
   assert.equal(s.groups[1].preset, -1);
   assert.equal(s.groups[1].defColor, '#654321');
 });
+
+test('max density cap 12 at factory defaults actually reduces crowding; cap off does not', () => {
+  const run = (cap) => {
+    const st = L.defaultState();
+    if (cap) { st.world.noMaxDensity = false; st.world.maxDensity = cap; }
+    const sim = new L.Sim(CONFIG, rng(7));
+    sim.sync(st.groups);
+    for (let s = 0; s < 600; s++) sim.step(1 / 60, st); // 10 sim-seconds
+    const R = st.world.radius, e = 0.1 * R;
+    let tot = 0;
+    for (let i = 0; i < sim.n; i++) {
+      for (let j = 0; j < sim.n; j++) {
+        if (i === j) continue;
+        let dx = Math.abs(sim.x[j] - sim.x[i]), dy = Math.abs(sim.y[j] - sim.y[i]);
+        if (dx > CONFIG.WORLD_W / 2) dx = CONFIG.WORLD_W - dx;
+        if (dy > CONFIG.WORLD_H / 2) dy = CONFIG.WORLD_H - dy;
+        const d = Math.hypot(dx, dy);
+        if (d < R) tot += Math.min(1, (R - d) / e);
+      }
+    }
+    assert.ok(Number.isFinite(tot));
+    return tot / sim.n;
+  };
+  assert.ok(run(12) < 18, 'capped: mean soft band density stays near the cap');
+  assert.ok(run(0) > 18, 'uncapped: clumps grow past it');
+});

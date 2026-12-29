@@ -64,7 +64,7 @@ physics constants are the World sliders.
   continuously (a neighbour counts 1 inside `(1-0.1)*radius` and fades linearly to 0 at the radius; it is
   never above the true integer count, so there is exactly no extra force at or below the cap). With
   `rho` the soft count and `u` the mean unit vector toward the neighbours, the extra force is
-  `-DENSITY_PUSH * (rho - cap) * u` (0.2 force units per excess neighbour; scaled by `strength` like any force).
+  `-DENSITY_PUSH * (rho - cap) * u` (`DENSITY_PUSH` = 2 force units per excess neighbour, i.e. O(1) so it can out-muscle the summed matrix forces of a dense blob; scaled by `strength` like any force).
 - Max speed: after the velocity update, `|v|` above the cap is rescaled to the cap.
 - Timestep: one step per frame with `dt` = real frame time clamped to `[MIN_DT, MAX_DT]` = `[1/240, 1/30]` s,
   so a backgrounded tab cannot cause an explosive step.

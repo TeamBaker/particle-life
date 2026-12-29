@@ -58,9 +58,10 @@
     // particle crossing the radius edge nudges the count by a fraction instead of popping by 1.
     // The count never exceeds the true integer count, so no push occurs at or below the cap.
     DENSITY_EDGE_BAND: 0.1,
-    // Outward push, in force units (same scale as the force law, multiplied by `strength` like any
-    // force) per unit of excess neighbours, aimed away from the neighbours' mean direction.
-    DENSITY_PUSH: 0.2,
+    // Outward push per unit of excess neighbours, aimed away from the neighbours' mean direction, in force
+    // units (same scale as the matrix force, so it is multiplied by `strength` in the velocity update like
+    // every force). It must be O(1) per excess neighbour: a particle in a blob sums many coherent pair forces.
+    DENSITY_PUSH: 2,
 
     // Hold-to-reset gesture: press this long without moving more than HOLD_MOVE_PX to reset a value.
     HOLD_MS: 600,
