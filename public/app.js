@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, sanitizeState, quantizeCell, defaultCount, defaultCell } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, quantizeCell, defaultCount, defaultCell } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -193,12 +193,12 @@
         g.color = color.value = g.defColor;
         save(); buildMatrix();
       }, { onRelease: (u, fired) => { if (!fired && u.type === 'pointerup' && u.target === color) color.click(); } });
-      name.addEventListener('input', () => { g.name = name.value; save(); buildMatrix(); });
+      name.addEventListener('input', () => { g.name = name.value; save(); buildMatrix(); refreshObjectLabels(); });
       rm.addEventListener('click', () => {
         // Keep sim and model in lockstep: same index removed from both.
         sim.removeGroup(i);
         removeGroup(state, i);
-        save(); buildGroups(); buildMatrix(); updateAddButton();
+        save(); buildGroups(); buildMatrix(); buildMaterials(); buildObjects(); updateAddButton();
       });
       row.appendChild(sliderPair({
         min: 0, max: CONFIG.MAX_COUNT, step: 1, value: g.count,
@@ -284,27 +284,242 @@
     return cell;
   }
 
+  // Matrix = grid of square cells (row = affected, column = affecting). Click a square -> popup slider.
+  let pop = null; // {el, opener}
+  function closePop() {
+    if (!pop) return;
+    pop.el.remove(); pop.opener.classList.remove('open'); pop = null;
+  }
+  function paintSq(sq, v) {
+    sq.style.background = cellTint(v);
+    sq.firstChild.textContent = (v < -0.004 ? '-' : '') + Math.abs(v).toFixed(2);
+    sq.classList.toggle('bright', Math.abs(v) > 0.5);
+  }
+  function openPop(sq, a, b) {
+    if (pop && pop.opener === sq) { closePop(); return; }
+    closePop();
+    const el = document.createElement('div');
+    el.className = 'mpop';
+    el.setAttribute('role', 'dialog');
+    const ga = state.groups[a], gb = state.groups[b];
+    el.innerHTML = '<div class="mpop-head"><span class="mpop-title"></span><b class="mpop-val"></b><button type="button" class="mpop-x" aria-label="Close">' + icon('close') + '</button></div>';
+    el.querySelector('.mpop-title').textContent = `${ga.name} affected by ${gb.name}`;
+    const valEl = el.querySelector('.mpop-val');
+    const showVal = (v) => { valEl.textContent = (v > 0.004 ? '+' : v < -0.004 ? '-' : '') + Math.abs(v).toFixed(2); };
+    showVal(state.matrix[a][b]);
+    el.insertBefore(makeValueCell({
+      label: `${ga.name} affected by ${gb.name}`,
+      get: () => state.matrix[a][b],
+      put: (v) => { state.matrix[a][b] = v; paintSq(sq, v); showVal(v); },
+      getDefault: () => defaultCell(state.groups, a, b),
+    }), null);
+    el.querySelector('.mpop-x').addEventListener('click', closePop);
+    document.body.appendChild(el);
+    const r = sq.getBoundingClientRect(), pw = el.offsetWidth, ph = el.offsetHeight;
+    el.style.left = clamp(r.left + r.width / 2 - pw / 2, 4, Math.max(4, window.innerWidth - pw - 4)) + 'px';
+    el.style.top = (r.bottom + 6 + ph > window.innerHeight ? Math.max(4, r.top - ph - 6) : r.bottom + 6) + 'px';
+    sq.classList.add('open');
+    pop = { el, opener: sq };
+  }
+  document.addEventListener('pointerdown', (e) => {
+    if (pop && !pop.el.contains(e.target) && !pop.opener.contains(e.target)) closePop();
+  }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pop) { closePop(); } });
+
   function buildMatrix() {
+    closePop();
     const host = $('#matrix');
     const n = state.groups.length;
     host.innerHTML = '';
     if (!n) { host.style.display = 'block'; host.innerHTML = '<div class="empty">Empty.</div>'; return; }
     host.style.display = 'grid';
-    host.style.gridTemplateColumns = `22px repeat(${n}, 52px)`;
+    host.style.gridTemplateColumns = `26px repeat(${n}, 46px)`;
     host.appendChild(document.createElement('div')); // corner
-    state.groups.forEach((g) => host.appendChild(swatch(g)));
+    state.groups.forEach((g) => host.appendChild(swatch(g, true)));
     for (let a = 0; a < n; a++) {
-      host.appendChild(swatch(state.groups[a]));
-      for (let b = 0; b < n; b++) host.appendChild(makeCell(a, b));
+      host.appendChild(swatch(state.groups[a], false));
+      for (let b = 0; b < n; b++) {
+        const sq = document.createElement('button');
+        sq.type = 'button';
+        sq.className = 'sq' + (a === b ? ' diag' : '');
+        const lbl = `${state.groups[a].name} affected by ${state.groups[b].name}`;
+        sq.title = lbl; sq.setAttribute('aria-label', lbl);
+        sq.innerHTML = '<span></span>';
+        paintSq(sq, state.matrix[a][b]);
+        sq.addEventListener('click', () => openPop(sq, a, b));
+        host.appendChild(sq);
+      }
     }
   }
-  function swatch(g) {
+  function swatch(g, col) {
     const h = document.createElement('div');
-    h.className = 'hdr';
+    h.className = 'hdr' + (col ? ' col' : '');
     h.title = g.name;
-    h.innerHTML = '<span class="sw"></span>';
+    h.innerHTML = '<span class="sw"></span><span class="nm"></span>';
     h.firstChild.style.background = g.color;
+    if (col) h.lastChild.textContent = g.name.slice(0, 5);
     return h;
+  }
+
+  // ---- objects ----------------------------------------------------------------
+  // Same slider cell behaviour as the matrix (drag, 0.05 grid, arrow keys, shift-fine, dblclick/0/Delete zero,
+  // hold-to-reset), but bound to an arbitrary get/set pair. Hold-reset default for object strengths is 0.
+  function makeValueCell({ label, get, put, getDefault }) {
+    const cell = document.createElement('div');
+    cell.className = 'cell';
+    cell.tabIndex = 0;
+    cell.setAttribute('role', 'slider');
+    cell.setAttribute('aria-valuemin', '-1');
+    cell.setAttribute('aria-valuemax', '1');
+    cell.setAttribute('aria-label', label);
+    cell.title = label;
+    cell.innerHTML = '<div class="fill"></div><div class="hold-fill"></div><div class="val"></div>';
+    const set = (v) => { v = quantizeCell(v); put(v); paintCell(cell, v); save(); };
+    const fromX = (e) => { const r = cell.getBoundingClientRect(); set(((e.clientX - r.left) / r.width) * 2 - 1); };
+    const hold = holdToReset(cell, cell.querySelector('.hold-fill'), () => set(getDefault()));
+    let fine = null;
+    cell.addEventListener('pointerdown', (e) => {
+      cell.setPointerCapture(e.pointerId);
+      cell.focus();
+      if (e.shiftKey) fine = { x: e.clientX, v: get() };
+      else { fine = null; fromX(e); }
+      e.preventDefault();
+    });
+    cell.addEventListener('pointermove', (e) => {
+      if (!cell.hasPointerCapture(e.pointerId) || hold.fired) return;
+      if (e.shiftKey) {
+        if (!fine) fine = { x: e.clientX, v: get() };
+        set(fine.v + (e.clientX - fine.x) / 400);
+      } else { fine = null; fromX(e); }
+    });
+    cell.addEventListener('dblclick', () => set(0));
+    cell.addEventListener('keydown', (e) => {
+      const step = e.shiftKey ? 0.1 : 0.05;
+      let v = null;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') v = get() + step;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') v = get() - step;
+      else if (e.key === '0' || e.key === 'Delete') v = 0;
+      if (v === null) return;
+      e.preventDefault();
+      set(v);
+    });
+    paintCell(cell, get());
+    return cell;
+  }
+
+  // Plain number input with hold-to-reset, shared by the material/object "Strength x" and "Reach" fields.
+  // get() -> current number, put(v) stores it, min = smallest valid value, def = hold-reset/blur-garbage value.
+  // onClear (optional): blur with an EMPTY box runs this instead of put(def()) - used by the object
+  // Reach field so clearing it returns the object to following its material.
+  function makeNumField(label, { min, get, put, def, onClear }) {
+    const lab = document.createElement('label');
+    lab.innerHTML = `${label}<span class="holdhost"><input type="number" min="${min}" step="any"><span class="hold-fill"></span></span>`;
+    const host = lab.querySelector('.holdhost'), num = host.firstChild;
+    num.value = get();
+    holdToReset(host, host.querySelector('.hold-fill'), () => { put(def()); num.value = get(); save(); });
+    num.addEventListener('input', () => {
+      if (num.value === '' || !Number.isFinite(+num.value) || +num.value < min) return; // mid-typing, ignore
+      put(+num.value); save();
+    });
+    num.addEventListener('blur', () => {
+      if (num.value === '' && onClear) onClear();
+      else if (num.value === '' || !Number.isFinite(+num.value) || +num.value < min) put(def());
+      num.value = get(); save();
+    });
+    return { lab, num };
+  }
+
+  function buildMaterials() {
+    const host = $('#materials');
+    host.innerHTML = '';
+    state.materials.forEach((m, mi) => {
+      const row = document.createElement('div');
+      row.className = 'object material';
+      row.innerHTML = `<div class="mat-head"><input type="color" aria-label="Material color"><span class="mat-name">Material ${mi + 1}</span><button type="button" class="rm" title="Remove material" aria-label="Remove material">${icon('close')}</button></div><div class="mat-nums"></div><div class="obj-cells"></div>`;
+      const color = row.querySelector('input[type=color]');
+      color.value = m.color;
+      color.addEventListener('input', () => { m.color = color.value; save(); buildObjects(); });
+      row.querySelector('.rm').addEventListener('click', () => {
+        if (!removeMaterial(state, mi)) return; // last material is protected
+        save(); buildMaterials(); buildObjects();
+      });
+      row.querySelector('.rm').disabled = state.materials.length <= 1;
+      const nums = row.querySelector('.mat-nums');
+      nums.appendChild(makeNumField('Strength x', { min: 0, get: () => m.strengthMult, put: (v) => { m.strengthMult = v; }, def: () => 1 }).lab);
+      nums.appendChild(makeNumField('Reach', { min: 1, get: () => m.reach, put: (v) => { m.reach = v; buildObjects(); }, def: () => CONFIG.DEFAULT_OBJECT_RANGE }).lab);
+      const cells = row.querySelector('.obj-cells');
+      state.groups.forEach((g, gi) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'obj-cell';
+        const lab = document.createElement('span');
+        lab.textContent = g.name; lab.title = g.name; lab.dataset.group = gi;
+        wrap.appendChild(lab);
+        wrap.appendChild(makeValueCell({
+          label: `${g.name} attracted to material ${mi + 1}`,
+          get: () => m.strengths[gi], put: (v) => { m.strengths[gi] = v; }, getDefault: () => 0,
+        }));
+        cells.appendChild(wrap);
+      });
+      host.appendChild(row);
+    });
+  }
+
+  function buildObjects() {
+    const host = $('#objects');
+    host.innerHTML = '';
+    if (!state.objects.length) host.innerHTML = '<div class="empty">No objects.</div>';
+    state.objects.forEach((o, oi) => {
+      const row = document.createElement('div');
+      row.className = 'object';
+      row.innerHTML = `<div class="obj-head"><label>X<input type="number" step="any" data-k="x"></label><label>Y<input type="number" step="any" data-k="y"></label><label>Size<input type="number" step="any" data-k="radius"></label><button type="button" class="rm" title="Remove object" aria-label="Remove object">${icon('close')}</button></div><div class="chips" role="radiogroup" aria-label="Material"></div><div class="obj-nums"></div>`;
+      const lims = { x: [0, CONFIG.WORLD_W], y: [0, CONFIG.WORLD_H], radius: [1, Infinity] };
+      row.querySelectorAll('input[type=number]').forEach((inp) => {
+        const k = inp.dataset.k, [lo, hi] = lims[k];
+        inp.min = lo; if (hi !== Infinity) inp.max = hi;
+        inp.value = o[k];
+        inp.addEventListener('input', () => {
+          if (inp.value === '' || !Number.isFinite(+inp.value)) return; // mid-typing, ignore
+          o[k] = clamp(+inp.value, lo, hi); save();
+        });
+        inp.addEventListener('blur', () => { if (inp.value === '' || !Number.isFinite(+inp.value)) o[k] = k === 'radius' ? CONFIG.DEFAULT_OBJECT_RADIUS : o[k]; inp.value = o[k]; save(); });
+      });
+      row.querySelector('.rm').addEventListener('click', () => { removeObject(state, oi); save(); buildObjects(); });
+      const chips = row.querySelector('.chips');
+      state.materials.forEach((m, mi) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'chip' + (o.mat === mi ? ' sel' : '');
+        chip.style.background = m.color;
+        chip.title = chip.ariaLabel = `Material ${mi + 1}`;
+        chip.setAttribute('role', 'radio'); chip.setAttribute('aria-checked', String(o.mat === mi));
+        chip.addEventListener('click', () => { o.mat = mi; save(); buildObjects(); });
+        chips.appendChild(chip);
+      });
+      const nums = row.querySelector('.obj-nums');
+      nums.appendChild(makeNumField('Strength x', { min: 0, get: () => o.strengthMult, put: (v) => { o.strengthMult = v; }, def: () => 1 }).lab);
+      // Reach: dimmed + "auto" while following the material; typing pins it; "x" returns to following.
+      const mat = state.materials[o.mat];
+      const rf = makeNumField('Reach', {
+        min: 1,
+        get: () => (o.reach != null ? o.reach : mat ? mat.reach : CONFIG.DEFAULT_OBJECT_RANGE),
+        put: (v) => { o.reach = v; rf.lab.classList.remove('auto'); useMat.hidden = false; },
+        def: () => CONFIG.DEFAULT_OBJECT_RANGE,
+        onClear: () => { o.reach = null; rf.lab.classList.add('auto'); useMat.hidden = true; },
+      });
+      const useMat = document.createElement('button');
+      useMat.type = 'button'; useMat.className = 'usemat'; useMat.textContent = 'use material';
+      useMat.title = 'Follow the material reach';
+      useMat.addEventListener('click', () => { o.reach = null; save(); buildObjects(); });
+      rf.lab.appendChild(useMat);
+      const tag = document.createElement('span'); tag.className = 'autotag'; tag.textContent = 'auto';
+      rf.lab.appendChild(tag);
+      rf.lab.classList.toggle('auto', o.reach == null); useMat.hidden = o.reach == null;
+      nums.appendChild(rf.lab);
+      host.appendChild(row);
+    });
+  }
+  function refreshObjectLabels() {
+    document.querySelectorAll('#materials .obj-cell > span').forEach((s) => { s.textContent = s.title = state.groups[+s.dataset.group].name; });
   }
 
   // ---- buttons ----------------------------------------------------------------
@@ -317,7 +532,16 @@
   $('#btn-scatter').addEventListener('click', () => sim.scatter());
   $('#btn-add').addEventListener('click', () => {
     if (addGroup(state) < 0) return;
-    save(); buildGroups(); buildMatrix(); updateAddButton();
+    save(); buildGroups(); buildMatrix(); buildMaterials(); buildObjects(); updateAddButton();
+  });
+  $('#btn-add-material').addEventListener('click', () => {
+    if (addMaterial(state) < 0) return;
+    save(); buildMaterials(); buildObjects();
+  });
+  $('#btn-add-object').addEventListener('click', () => {
+    const had = state.materials.length;
+    addObject(state);
+    save(); if (state.materials.length !== had) buildMaterials(); buildObjects();
   });
   $('#btn-reset').addEventListener('click', () => {
     try { localStorage.removeItem(CONFIG.STORAGE_KEY); } catch (e) { /* nothing stored anyway */ }
@@ -331,7 +555,7 @@
     }
   });
 
-  function buildAll() { buildWorld(); buildGroups(); buildMatrix(); updateAddButton(); }
+  function buildAll() { buildWorld(); buildGroups(); buildMatrix(); buildMaterials(); buildObjects(); updateAddButton(); }
 
   // ---- rendering --------------------------------------------------------------
   const canvas = $('#world');
@@ -362,6 +586,23 @@
     ctx.lineWidth = 1 / scale * dpr;
     ctx.strokeRect(0, 0, W, H);
 
+    // Static objects: under the particles.
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    for (const o of state.objects) {
+      const om = state.materials && state.materials[o.mat];
+      ctx.fillStyle = om ? om.color : CONFIG.DEFAULT_MATERIAL_COLOR;
+      ctx.beginPath();
+      ctx.arc(o.x, o.y, o.radius, 0, 6.2832);
+      ctx.fill();
+      ctx.stroke();
+    }
+    if (hoverObj >= 0 && state.objects[hoverObj]) {
+      const o = state.objects[hoverObj];
+      ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+      ctx.beginPath(); ctx.arc(o.x, o.y, o.radius, 0, 6.2832); ctx.stroke();
+    }
+
     const { x, y, type, n } = sim;
     const R = CONFIG.DOT_RADIUS;
     for (let g = 0; g < state.groups.length; g++) {
@@ -375,6 +616,70 @@
       ctx.fill();
     }
   }
+
+  // ---- object manipulation (editor-only; objects stay static to the sim) ----------------
+  // One transform shared by draw() and hit-testing so they cannot drift (CSS px, letterboxed).
+  function viewT() {
+    const sc = Math.min(cssW / CONFIG.WORLD_W, cssH / CONFIG.WORLD_H);
+    return { sc, ox: (cssW - CONFIG.WORLD_W * sc) / 2, oy: (cssH - CONFIG.WORLD_H * sc) / 2 };
+  }
+  function toWorld(e) {
+    const r = canvas.getBoundingClientRect(), t = viewT();
+    return { x: (e.clientX - r.left - t.ox) / t.sc, y: (e.clientY - r.top - t.oy) / t.sc, sc: t.sc };
+  }
+  function pickObject(p) {
+    const slop = 4 / p.sc; // ~4 css px
+    for (let i = state.objects.length - 1; i >= 0; i--) { // topmost (last drawn) wins
+      const o = state.objects[i];
+      if (Math.hypot(p.x - o.x, p.y - o.y) <= o.radius + slop) return i;
+    }
+    return -1;
+  }
+  function syncObjInputs(oi) {
+    const row = $('#objects').children[oi], o = state.objects[oi];
+    if (!row || !o) return;
+    for (const k of ['x', 'y', 'radius']) { const inp = row.querySelector(`input[data-k="${k}"]`); if (inp) inp.value = o[k]; }
+  }
+  let hoverObj = -1, dragObj = -1, dragDx = 0, dragDy = 0;
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const p = toWorld(e), i = pickObject(p);
+    if (i < 0) return;
+    dragObj = i; dragDx = state.objects[i].x - p.x; dragDy = state.objects[i].y - p.y;
+    canvas.setPointerCapture(e.pointerId);
+    canvas.style.cursor = 'grabbing';
+    e.preventDefault();
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    const p = toWorld(e);
+    if (dragObj >= 0) {
+      const o = state.objects[dragObj];
+      if (!o) { dragObj = -1; return; }
+      o.x = clamp(p.x + dragDx, 0, CONFIG.WORLD_W); o.y = clamp(p.y + dragDy, 0, CONFIG.WORLD_H);
+      syncObjInputs(dragObj);
+      return;
+    }
+    hoverObj = pickObject(p);
+    canvas.style.cursor = hoverObj >= 0 ? 'move' : '';
+  });
+  const endDrag = (e) => {
+    if (dragObj < 0) return;
+    dragObj = -1; save();
+    if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    hoverObj = pickObject(toWorld(e)); canvas.style.cursor = hoverObj >= 0 ? 'move' : '';
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('pointerleave', () => { if (dragObj < 0) { hoverObj = -1; canvas.style.cursor = ''; } });
+  canvas.addEventListener('wheel', (e) => {
+    if (dragObj >= 0) return; // resizing is locked while an object is being moved
+    const i = pickObject(toWorld(e));
+    if (i < 0) return;
+    e.preventDefault();
+    const o = state.objects[i];
+    o.radius = Math.max(1, Math.round(o.radius * Math.exp(-Math.sign(e.deltaY) * 0.06) * 10) / 10);
+    syncObjInputs(i); save();
+  }, { passive: false });
 
   // ---- main loop --------------------------------------------------------------
   let last = performance.now(), fpsFrames = 0, fpsT = last;

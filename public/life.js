@@ -56,6 +56,12 @@
     DEFAULT_DENSITY_RADIUS: 25,
     DEFAULT_DENSITY_STRENGTH: 0,
 
+    // Static objects: solid discs that never move. Range = global influence range of every object's attract/repel field.
+    DEFAULT_OBJECT_RANGE: 150,
+    DEFAULT_OBJECT_RADIUS: 40,
+    MAX_MATERIALS: 24,
+    DEFAULT_MATERIAL_COLOR: '#9aa4b2',
+
     // Hold-to-reset gesture: press this long without moving more than HOLD_MOVE_PX to reset a value.
     HOLD_MS: 600,
     HOLD_MOVE_PX: 4,
@@ -120,6 +126,9 @@
         maxSpeed: CONFIG.DEFAULT_MAX_SPEED, noMaxSpeed: true, // shipped behaviour: cap off
         densityRadius: CONFIG.DEFAULT_DENSITY_RADIUS, densityStrength: CONFIG.DEFAULT_DENSITY_STRENGTH,
       },
+      // materials own the attraction stats; objects just point at one (mat) and may scale / override reach.
+      materials: [], // [{color, strengths: [one per group, -1..1 on the 0.05 grid; + attracts], strengthMult, reach}]
+      objects: [], // [{x, y, radius, mat, strengthMult, reach (number | null = follow material)}]
     };
   }
 
@@ -154,6 +163,7 @@
     const row = new Array(n + 1).fill(CONFIG.NEW_GROUP_CROSS);
     row[n] = CONFIG.NEW_GROUP_SELF;
     state.matrix.push(row);
+    if (state.materials) for (const m of state.materials) { while (m.strengths.length < n) m.strengths.push(0); m.strengths.push(0); }
     return n;
   }
 
@@ -163,6 +173,65 @@
     state.groups.splice(idx, 1);
     state.matrix.splice(idx, 1);
     for (const row of state.matrix) row.splice(idx, 1);
+    if (state.materials) for (const m of state.materials) m.strengths.splice(idx, 1);
+    return true;
+  }
+
+  /** Appends a static object at a staggered free spot (never exactly stacked on another) with one 0 strength per group.
+   *  Returns the new index. */
+  function addObject(state, rng) {
+    if (!state.objects) state.objects = [];
+    const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H, R = CONFIG.DEFAULT_OBJECT_RADIUS;
+    const objs = state.objects;
+    const free = (x, y) => objs.every((o) => Math.hypot(o.x - x, o.y - y) >= o.radius + R + 10);
+    let px = W / 2, py = H / 2;
+    for (let k = 0; k < 400; k++) { // golden-angle spiral outward from the world centre
+      const r = k === 0 ? 0 : 70 * Math.sqrt(k), a = k * 2.399963;
+      const x = clamp(W / 2 + r * Math.cos(a), 0, W), y = clamp(H / 2 + r * Math.sin(a), 0, H);
+      px = x; py = y;
+      if (free(x, y)) break;
+    }
+    while (objs.some((o) => o.x === px && o.y === py)) { px = clamp(px + 13, 0, W); py = clamp(py + 7, 0, H); if (px === W && py === H) { px = W - 1; py = H - 1 - objs.length; } }
+    if (!state.materials || state.materials.length === 0) addMaterial(state, rng);
+    objs.push({ x: px, y: py, radius: R, mat: 0, strengthMult: 1, reach: null });
+    return objs.length - 1;
+  }
+
+  /** Appends a neutral material (all-zero strengths, mult 1, default reach). Returns the new index or -1 at the cap. */
+  function addMaterial(state, rng) {
+    if (!state.materials) state.materials = [];
+    if (state.materials.length >= CONFIG.MAX_MATERIALS) return -1;
+    const first = state.materials.length === 0;
+    state.materials.push({
+      color: first ? CONFIG.DEFAULT_MATERIAL_COLOR : randomColor(rng),
+      strengths: new Array(state.groups.length).fill(0), strengthMult: 1, reach: CONFIG.DEFAULT_OBJECT_RANGE,
+    });
+    return state.materials.length - 1;
+  }
+
+  /** Removes material idx; its objects move to the first remaining material and higher indices shift down.
+   *  Returns false (no change) for a bad index or when it is the last material. */
+  function removeMaterial(state, idx) {
+    const ms = state.materials;
+    if (!ms || !Number.isInteger(idx) || idx < 0 || idx >= ms.length || ms.length <= 1) return false;
+    ms.splice(idx, 1);
+    if (state.objects) for (const o of state.objects) {
+      if (o.mat === idx) o.mat = 0; else if (o.mat > idx) o.mat--;
+    }
+    return true;
+  }
+
+  /** Matrix-square tint for value v in [-1,1]: gray at 0, toward green (attract) / red (repel) with |v|. Returns "rgb(r,g,b)". */
+  function cellTint(v) {
+    v = Math.max(-1, Math.min(1, +v || 0));
+    const t = Math.abs(v), to = v >= 0 ? [46, 204, 113] : [231, 76, 60], from = [42, 47, 58];
+    return 'rgb(' + from.map((c, i) => Math.round(c + (to[i] - c) * t)).join(',') + ')';
+  }
+
+  /** Removes object idx. Returns false (no change) for a bad index. */
+  function removeObject(state, idx) {
+    if (!state.objects || !Number.isInteger(idx) || idx < 0 || idx >= state.objects.length) return false;
+    state.objects.splice(idx, 1);
     return true;
   }
 
@@ -220,8 +289,43 @@
       // Density values are unbounded too; garbage (non-finite, radius < 1, strength < 0) takes the shipped default.
       // Old saves' maxDensity / noMaxDensity are simply not copied.
       const num = (k, min) => (w[k] !== null && w[k] !== '' && Number.isFinite(+w[k]) && +w[k] >= min ? +w[k] : d[k]);
+      const rawObjs = (Array.isArray(raw.objects) ? raw.objects : []).filter((o) => o && typeof o === 'object');
+      const strVec = (arr) => Array.from({ length: n }, (_, k) => (Array.isArray(arr) && Number.isFinite(+arr[k]) && arr[k] !== null ? quantizeCell(arr[k]) : 0));
+      const reachOk = (v) => v !== null && v !== '' && v !== undefined && Number.isFinite(+v) && +v >= 1;
+      const multOk = (v, d) => (v !== null && v !== '' && v !== undefined && Number.isFinite(+v) && +v >= 0 ? +v : d);
+      let materials, objMat;
+      if (Array.isArray(raw.materials) && raw.materials.length > 0) {
+        materials = raw.materials.filter((m) => m && typeof m === 'object').slice(0, CONFIG.MAX_MATERIALS).map((m) => ({
+          color: hex(m.color) || CONFIG.DEFAULT_MATERIAL_COLOR,
+          strengths: strVec(m.strengths),
+          strengthMult: multOk(m.strengthMult, 1),
+          reach: reachOk(m.reach) ? +m.reach : CONFIG.DEFAULT_OBJECT_RANGE,
+        }));
+        if (materials.length === 0) materials = null;
+      }
+      if (materials) {
+        objMat = rawObjs.map((o) => (Number.isInteger(o.mat) && o.mat >= 0 && o.mat < materials.length ? o.mat : 0));
+      } else {
+        // Legacy save: per-object strengths + color, global world.objectRange. One material per distinct strengths vector.
+        const oldRange = reachOk(w.objectRange) ? +w.objectRange : CONFIG.DEFAULT_OBJECT_RANGE;
+        materials = []; objMat = [];
+        const seen = new Map();
+        for (const o of rawObjs) {
+          const sv = strVec(o.strengths), key = sv.join(',');
+          if (!seen.has(key)) { seen.set(key, materials.length); materials.push({ color: hex(o.color) || CONFIG.DEFAULT_MATERIAL_COLOR, strengths: sv, strengthMult: 1, reach: oldRange }); }
+          objMat.push(seen.get(key));
+        }
+      }
+      const objects = rawObjs.map((o, i) => ({
+        x: Number.isFinite(+o.x) && o.x !== null ? clamp(+o.x, 0, CONFIG.WORLD_W) : CONFIG.WORLD_W / 2,
+        y: Number.isFinite(+o.y) && o.y !== null ? clamp(+o.y, 0, CONFIG.WORLD_H) : CONFIG.WORLD_H / 2,
+        radius: Number.isFinite(+o.radius) && o.radius !== null ? Math.max(1, +o.radius) : CONFIG.DEFAULT_OBJECT_RADIUS,
+        mat: objMat[i],
+        strengthMult: multOk(o.strengthMult, 1),
+        reach: reachOk(o.reach) ? +o.reach : null,
+      }));
       return {
-        groups, matrix,
+        groups, matrix, materials, objects,
         world: {
           radius: pick('radius'), friction: pick('friction'), strength: pick('strength'),
           maxSpeed, noMaxSpeed, densityRadius: num('densityRadius', 1), densityStrength: num('densityStrength', 0),
@@ -356,6 +460,31 @@
       this.dens = new Float32Array(cap);
       this.n = 0;
       this.grid = new Grid();
+      // Static-object scratch (flat, reused every step; only regrown when the object/group count grows).
+      this._oc = 0; this._og = 0;
+      this._ox = new Float64Array(0); this._oy = new Float64Array(0); this._orr = new Float64Array(0); this._os = new Float64Array(0); this._orc = new Float64Array(0);
+    }
+
+    /** Copies state.objects into flat scratch arrays (no allocation unless capacity must grow). Returns the object count. */
+    _loadObjects(state, G) {
+      const objs = state.objects, O = Array.isArray(objs) ? objs.length : 0;
+      if (O === 0) return 0;
+      if (this._ox.length < O) { this._ox = new Float64Array(O); this._oy = new Float64Array(O); this._orr = new Float64Array(O); this._orc = new Float64Array(O); }
+      if (this._os.length < O * G) this._os = new Float64Array(O * G);
+      for (let k = 0; k < O; k++) {
+        const o = objs[k];
+        this._ox[k] = +o.x || 0; this._oy[k] = +o.y || 0;
+        this._orr[k] = Math.max(1, +o.radius || 1);
+        // Effective stats are re-read from state every frame: material/object edits apply on the next step.
+        const m = state.materials && state.materials[o.mat];
+        const s = m && m.strengths;
+        const mult = (m && Number.isFinite(+m.strengthMult) ? +m.strengthMult : 1) * (Number.isFinite(+o.strengthMult) ? +o.strengthMult : 1);
+        const rc = o.reach != null && Number.isFinite(+o.reach) && +o.reach >= 1 ? +o.reach
+          : m && Number.isFinite(+m.reach) && +m.reach >= 1 ? +m.reach : CONFIG.DEFAULT_OBJECT_RANGE;
+        this._orc[k] = rc;
+        for (let g = 0; g < G; g++) this._os[k * G + g] = s && Number.isFinite(+s[g]) ? clamp(+s[g], -1, 1) * mult : 0;
+      }
+      return O;
     }
 
     _spawn(t) {
@@ -503,8 +632,75 @@
         }
       }
 
+      // Static objects. Force: strength * fall along the centre-particle axis (+ pulls toward the centre); fall = 1 for d <= r,
+      // 1 - (d-r)/range out to d = r + range (range measured from the EDGE), exactly 0 beyond, in the same units as a matrix force (so it is scaled by the world Strength like one),
+      // and NOT multiplied by the density stacking factor. Uses the nearest periodic image of each object.
+      const O = this._loadObjects(state, G);
+      const oX = this._ox, oY = this._oy, oR = this._orr, oS = this._os, oC = this._orc;
+      if (O > 0) {
+        const hw = W / 2, hh = H / 2, k = strength * dt;
+        for (let i = 0; i < n; i++) {
+          const gi = type[i];
+          let ax = 0, ay = 0;
+          for (let o = 0; o < O; o++) {
+            const s = oS[o * G + gi];
+            if (s === 0) continue;
+            let dx = x[i] - oX[o], dy = y[i] - oY[o];
+            if (dx > hw) dx -= W; else if (dx < -hw) dx += W;
+            if (dy > hh) dy -= H; else if (dy < -hh) dy += H;
+            const d2 = dx * dx + dy * dy;
+            const range = oC[o], reach = oR[o] + range; // range is measured from the object's EDGE
+            if (d2 >= reach * reach || d2 < 1e-12) continue;
+            const d = Math.sqrt(d2), fall = d <= oR[o] ? 1 : 1 - (d - oR[o]) / range;
+            const f = -s * fall / d; // negative: toward the centre when s > 0
+            ax += dx * f; ay += dy * f;
+          }
+          if (ax !== 0 || ay !== 0) {
+            let nvx = vx[i] + ax * k, nvy = vy[i] + ay * k;
+            if (vCap !== Infinity) {
+              const v2 = nvx * nvx + nvy * nvy;
+              if (v2 > vCap * vCap) { const c = vCap / Math.sqrt(v2); nvx *= c; nvy *= c; }
+            }
+            vx[i] = nvx; vy[i] = nvy;
+          }
+        }
+      }
+
+      const pr = cfg.DOT_RADIUS;
       for (let i = 0; i < n; i++) {
-        let nx = x[i] + vx[i] * dt, ny = y[i] + vy[i] * dt;
+        const x0 = x[i], y0 = y[i];
+        let nx = x0 + vx[i] * dt, ny = y0 + vy[i] * dt;
+        // Solid objects: swept test (so no speed can tunnel through) then overlap projection. The particle ends
+        // exactly on the surface of radius (R + particle radius) and loses its inward velocity component only.
+        for (let o = 0; o < O; o++) {
+          const Rr = oR[o] + pr;
+          let rx = x0 - oX[o], ry = y0 - oY[o];
+          if (rx > W / 2) rx -= W; else if (rx < -W / 2) rx += W;
+          if (ry > H / 2) ry -= H; else if (ry < -H / 2) ry += H;
+          const ddx = nx - x0, ddy = ny - y0;
+          let ex = rx + ddx, ey = ry + ddy; // end position relative to the centre
+          let hit = false;
+          const c0 = rx * rx + ry * ry - Rr * Rr;
+          if (c0 > 0) {
+            const a = ddx * ddx + ddy * ddy, b = rx * ddx + ry * ddy;
+            if (a > 0 && b < 0) {
+              const disc = b * b - a * c0;
+              if (disc >= 0) {
+                const t = (-b - Math.sqrt(disc)) / a;
+                if (t >= 0 && t <= 1) { ex = rx + ddx * t; ey = ry + ddy * t; hit = true; }
+              }
+            }
+          }
+          if (!hit && ex * ex + ey * ey < Rr * Rr) hit = true;
+          if (hit) {
+            let d = Math.sqrt(ex * ex + ey * ey), ux, uy;
+            if (d < 1e-9) { ux = 1; uy = 0; } else { ux = ex / d; uy = ey / d; }
+            ex = ux * Rr; ey = uy * Rr;
+            const vn = vx[i] * ux + vy[i] * uy;
+            if (vn < 0) { vx[i] -= vn * ux; vy[i] -= vn * uy; }
+            nx = x0 + (ex - rx); ny = y0 + (ey - ry);
+          }
+        }
         if (nx < 0) nx += W; else if (nx >= W) nx -= W;
         if (ny < 0) ny += H; else if (ny >= H) ny -= H;
         x[i] = nx; y[i] = ny;
@@ -512,5 +708,5 @@
     }
   }
 
-  return { CONFIG, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, sanitizeState, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, randomColor, hslToHex, Grid, Sim };
 });

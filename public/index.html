@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Particle Life</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <!-- Icon sprite: all icons are inline SVG, no emoji, no external assets. -->
@@ -48,13 +48,31 @@
     </section>
 
     <section>
+      <div class="h-row">
+        <h2>Materials</h2>
+        <button id="btn-add-material" type="button" class="small"><svg class="ico"><use href="#i-plus"/></svg><span>Add material</span></button>
+      </div>
+      <p class="note">Shared attraction stats. Per group: +1 attracts particles, -1 repels. Objects use a material.</p>
+      <div id="materials"></div>
+    </section>
+
+    <section>
+      <div class="h-row">
+        <h2>Objects</h2>
+        <button id="btn-add-object" type="button" class="small"><svg class="ico"><use href="#i-plus"/></svg><span>Add object</span></button>
+      </div>
+      <p class="note">Static solid discs. Pick a material; Strength x scales it, Reach overrides it.</p>
+      <div id="objects"></div>
+    </section>
+
+    <section>
       <h2>Matrix</h2>
-      <p class="note">Row is pulled by column. +1 pull, -1 push. Drag a cell, arrow keys to nudge, double-click to zero.</p>
+      <p class="note">Row is pulled by column. +1 pull, -1 push. Click a square to edit it.</p>
       <div id="matrix-wrap"><div id="matrix"></div></div>
     </section>
   </aside>
 </div>
-<script src="life.js"></script>
-<script src="app.js"></script>
+<script src="life.js?v=4"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>
