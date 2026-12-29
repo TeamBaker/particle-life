@@ -42,7 +42,7 @@
       radius: { min: 20, max: 200, step: 1 },
       friction: { min: 0, max: 20, step: 0.1 },
       strength: { min: 0, max: 2000, step: 10 },
-      simSpeed: { min: 1, max: 500, step: 1 }, // sim steps per frame multiplier; range slider in the UI, applies live while dragging
+      simSpeed: { min: 1, max: 100, step: 1 }, // sim steps per frame multiplier; range slider in the UI, applies live while dragging (owner: cap lowered 500 -> 100)
       mapScale: { min: 0.25, max: 4, step: 0.05 }, // LAB only: lab world = WORLD_W*S x WORLD_H*S (the Main world stays fixed)
       countMult: { min: 0.01, max: 100, step: 0.01 }, // LAB only: every group's particle count = max(1, round(base*M)); no ceiling on the result
       // maxSpeed / densityRadius / densityStrength are deliberately NOT here: they are plain typed numbers with no

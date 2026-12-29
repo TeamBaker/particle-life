@@ -533,21 +533,21 @@ test('simSpeed: sanitizeState round-trip + invalid -> 1; two steps at speed 2 go
   assert.ok(Math.abs(two / one - 2) < 0.05, `ratio ${two / one}`);
 });
 
-test('simSpeed: slider range is 1..500; out-of-range stored values clamp back into it', () => {
-  assert.deepEqual(CONFIG.WORLD_LIMITS.simSpeed, { min: 1, max: 500, step: 1 });
+test('simSpeed: slider range is 1..100; out-of-range stored values clamp back into it', () => {
+  assert.deepEqual(CONFIG.WORLD_LIMITS.simSpeed, { min: 1, max: 100, step: 1 });
   const st = L.defaultState();
-  for (const [v, want] of [[500, 500], [501, 500], [700, 500], [1e9, 500], [25, 25], [1, 1], [0, 1], [-3, 1], ['12', 12]]) {
+  for (const [v, want] of [[100, 100], [101, 100], [700, 100], [1e9, 100], [25, 25], [1, 1], [0, 1], [-3, 1], ['12', 12]]) {
     const s = JSON.parse(JSON.stringify(st)); s.world.simSpeed = v;
     assert.equal(L.sanitizeState(s).world.simSpeed, want, `simSpeed ${v} should restore as ${want}`);
   }
 });
 
-test('simSpeed: stepsPerFrame follows the slider limit (1..500) in both directions', () => {
+test('simSpeed: stepsPerFrame follows the slider limit (1..100) in both directions', () => {
   assert.equal(L.stepsPerFrame(1), 1);
   assert.equal(L.stepsPerFrame(25), 25);
-  assert.equal(L.stepsPerFrame(500), 500);
-  assert.equal(L.stepsPerFrame(501), 500);
-  assert.equal(L.stepsPerFrame(1e9), 500);
+  assert.equal(L.stepsPerFrame(100), 100);
+  assert.equal(L.stepsPerFrame(101), 100);
+  assert.equal(L.stepsPerFrame(1e9), 100);
   assert.equal(L.stepsPerFrame(0), 1);
   assert.equal(L.stepsPerFrame(-10), 1);
   assert.equal(L.stepsPerFrame('abc'), 1);

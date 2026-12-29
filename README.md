@@ -34,9 +34,9 @@ to share on your LAN). The server is a static file server for `public/` only. Po
   - Max speed has a **no max** checkbox (shipped ticked = off) and, like the above, a plain number input
     with no upper limit; non-numeric or below 1 falls back to "no max". Unticking enables the typed value (starts at 100).
     Velocity magnitude is clamped to the cap (direction kept); nothing else changes.
-  - Sim speed: a slider from 1 to 500 = whole physics steps run per rendered frame. Dragging applies live
+  - Sim speed: a slider from 1 to 100 = whole physics steps run per rendered frame. Dragging applies live
     (each extra step costs a full frame of CPU); the number beside it is a plain readout. Values are saved
-    and restored like every other world setting; a stored value outside 1..500 is clamped back into range.
+    and restored like every other world setting; a stored value outside 1..100 is clamped back into range.
   - Map scale (lab only): a slider from 0.25 to 4 (step 0.05, default 1). The lab torus becomes 1600*S x 1000*S:
     particles wrap, spawn and scatter at the scaled size, and the canvas zoom/letterbox and mouse mapping follow it.
     The Main world is always the fixed 1600 x 1000, and creature snapshots keep their raw world-unit offsets, so a creature

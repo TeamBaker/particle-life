@@ -166,7 +166,7 @@
       });
       host.appendChild(pair);
     }
-    // Sim speed: range slider, 1..500 whole physics steps per rendered frame. Takes effect live while
+    // Sim speed: range slider, 1..100 whole physics steps per rendered frame. Takes effect live while
     // dragging; the number beside it is a plain readout. Hold ~600 ms to reset to 1.
     {
       const key = 'simSpeed', lim = CONFIG.WORLD_LIMITS.simSpeed;
