@@ -42,6 +42,7 @@
       radius: { min: 20, max: 200, step: 1 },
       friction: { min: 0, max: 20, step: 0.1 },
       strength: { min: 0, max: 2000, step: 10 },
+      simSpeed: { min: 1, max: 500, step: 1 }, // sim steps per frame multiplier; range slider in the UI, applies live while dragging
       // maxSpeed / densityRadius / densityStrength are deliberately NOT here: they are plain typed numbers with no
       // ceiling (see sanitizeState), so a user can set any value they like.
     },
@@ -125,6 +126,7 @@
         radius: 70, friction: 5, strength: 150,
         maxSpeed: CONFIG.DEFAULT_MAX_SPEED, noMaxSpeed: true, // shipped behaviour: cap off
         densityRadius: CONFIG.DEFAULT_DENSITY_RADIUS, densityStrength: CONFIG.DEFAULT_DENSITY_STRENGTH,
+        simSpeed: 1,
       },
       // materials own the attraction stats; objects just point at one (mat) and may scale / override reach.
       materials: [], // [{color, strengths: [one per group, -1..1 on the 0.05 grid; + attracts], strengthMult, reach}]
@@ -329,6 +331,7 @@
         world: {
           radius: pick('radius'), friction: pick('friction'), strength: pick('strength'),
           maxSpeed, noMaxSpeed, densityRadius: num('densityRadius', 1), densityStrength: num('densityStrength', 0),
+          simSpeed: pick('simSpeed'),
         },
       };
     } catch (e) {
@@ -708,5 +711,8 @@
     }
   }
 
-  return { CONFIG, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, randomColor, hslToHex, Grid, Sim };
+  /** Whole sim steps to run per rendered frame for a Sim speed value (always >= 1). */
+  function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
+
+  return { CONFIG, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, randomColor, hslToHex, Grid, Sim };
 });

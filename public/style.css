@@ -43,9 +43,9 @@ button.small { padding: 4px 8px; }
 .nomax { display: flex; align-items: center; gap: 4px; color: var(--dim); white-space: nowrap; cursor: pointer; }
 .nomax input { margin: 0; accent-color: var(--accent); }
 input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
-input[type=number], input[type=text] { width: 100%; background: #0d1016; color: var(--text); border: 1px solid var(--line);
+input[type=number], input[type=text], output { width: 100%; background: #0d1016; color: var(--text); border: 1px solid var(--line);
   border-radius: 5px; padding: 4px 6px; font: inherit; }
-input[type=number] { font-variant-numeric: tabular-nums; }
+input[type=number], output { font-variant-numeric: tabular-nums; }
 
 .group { display: grid; grid-template-columns: 28px 1fr 28px; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px dashed var(--line); }
 .group:last-child { border-bottom: 0; }
