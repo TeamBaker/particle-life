@@ -613,3 +613,24 @@ test('scaled lab torus wraps at W*S; main sim and CONFIG stay 1600x1000', () => 
   lab.setWorldSize(3200, 2000); lab.setWorldSize(800, 500); // shrink wraps stored positions
   assert.ok(lab.x[0] >= 0 && lab.x[0] < 800);
 });
+
+// ---- log-scaled count multiplier track ----
+test('log track: 0/0.25/0.5/0.75/1 -> 0.01/0.1/1/10/100', () => {
+  const lim = CONFIG.WORLD_LIMITS.countMult;
+  const got = [0, 0.25, 0.5, 0.75, 1].map((p) => L.trackToValue(p, lim.min, lim.max));
+  assert.deepEqual(got, [0.01, 0.1, 1, 10, 100]);
+});
+test('log track: value -> track round-trip, 1 is the middle', () => {
+  const lim = CONFIG.WORLD_LIMITS.countMult;
+  assert.equal(L.valueToTrack(1, lim.min, lim.max), 0.5);
+  assert.equal(L.valueToTrack(0.01, lim.min, lim.max), 0);
+  assert.equal(L.valueToTrack(100, lim.min, lim.max), 1);
+  for (const v of [0.01, 0.05, 0.3, 1, 2.5, 40, 100]) {
+    assert.ok(Math.abs(L.trackToValue(L.valueToTrack(v, lim.min, lim.max), lim.min, lim.max) - v) < 1e-9 * Math.max(1, v), String(v));
+  }
+});
+test('log track: persisted true multiplier is unchanged by sanitize', () => {
+  const s = defaultStateForLog(); s.world.countMult = 7.5;
+  assert.equal(L.sanitizeState(JSON.parse(JSON.stringify(s))).world.countMult, 7.5);
+});
+function defaultStateForLog() { return L.defaultState(); }

@@ -103,27 +103,31 @@
   }
 
   // ---- reusable slider + number pair -----------------------------------------
-  function sliderPair({ label, min, max, step, value, onInput, getDefault, onReset }) {
+  function sliderPair({ label, min, max, step, value, onInput, getDefault, onReset, log }) {
     const wrap = document.createElement('div');
     wrap.className = 'ctl';
     const lab = label ? `<label>${label}</label>` : '';
-    wrap.innerHTML = `${lab}<span class="holdhost"><input type="range" min="${min}" max="${max}" step="${step}"><span class="hold-fill"></span></span><input type="number" min="${min}" max="${max}" step="${step}">`;
+    wrap.innerHTML = `${lab}<span class="holdhost"><input type="range" min="${log ? 0 : min}" max="${log ? 1 : max}" step="${log ? 0.0001 : step}"><span class="hold-fill"></span></span><input type="number" min="${min}" max="${max}" step="${step}">`;
     const [range, num] = wrap.querySelectorAll('input');
-    range.value = num.value = value;
+    // log: the range is a 0..1 track mapped to min..max logarithmically; num and onInput always carry the true value.
+    const toTrack = log ? (v) => Life.valueToTrack(v, min, max) : (v) => v;
+    const fromTrack = log ? (p) => Life.trackToValue(p, min, max) : (p) => p;
+    range.value = toTrack(value); num.value = value;
     if (getDefault) {
       holdToReset(range, wrap.querySelector('.hold-fill'), () => {
-        range.value = num.value = getDefault(); // the number box mirrors the slider; it is not a hold target itself
-        onInput(+range.value);
+        const d = getDefault(); // the number box mirrors the slider; it is not a hold target itself
+        range.value = toTrack(d); num.value = d;
+        onInput(+d);
         if (onReset) onReset();
       });
     }
-    range.addEventListener('input', () => { num.value = range.value; onInput(+range.value); });
+    range.addEventListener('input', () => { const v = fromTrack(+range.value); num.value = v; onInput(v); });
     num.addEventListener('input', () => {
       if (num.value === '' || !Number.isFinite(+num.value)) return; // mid-typing, ignore
       const v = clamp(+num.value, min, max);
-      range.value = v; onInput(v);
+      range.value = toTrack(v); onInput(v);
     });
-    num.addEventListener('blur', () => { num.value = range.value; }); // snap display back into range
+    num.addEventListener('blur', () => { num.value = fromTrack(+range.value); }); // snap display back into range
     wrap.range = range; wrap.num = num;
     return wrap;
   }
@@ -181,15 +185,15 @@
     }
     // Lab-only settings: map scale (lab torus = 1600*S x 1000*S) and particle count multiplier (every lab group's
     // count = max(1, round(base*M))). Both apply live while dragging and hold-to-reset to 1; neither touches Main.
-    for (const [key, label, onChange] of [
+    for (const [key, label, onChange, log] of [
       ['mapScale', 'Map scale', () => { const d = labSize(state); sim.setWorldSize(d.w, d.h); buildObjects(); }],
-      ['countMult', 'Particle count multiplier', () => { sim.sync(state.groups, state.world.countMult); }],
+      ['countMult', 'Particle count multiplier', () => { sim.sync(state.groups, state.world.countMult); }, true],
     ]) {
       const lim = CONFIG.WORLD_LIMITS[key];
       host.appendChild(sliderPair({
         label, min: lim.min, max: lim.max, step: lim.step, value: state.world[key],
         onInput: (v) => { state.world[key] = v; onChange(); save(); },
-        getDefault: () => defaultState().world[key],
+        getDefault: () => defaultState().world[key], log,
       }));
     }
     // Max speed: a plain number input plus a "no max" checkbox. While "no max" is on the cap is disabled

@@ -41,7 +41,7 @@ to share on your LAN). The server is a static file server for `public/` only. Po
     particles wrap, spawn and scatter at the scaled size, and the canvas zoom/letterbox and mouse mapping follow it.
     The Main world is always the fixed 1600 x 1000, and creature snapshots keep their raw world-unit offsets, so a creature
     designed at any scale places in Main unchanged. A saved value outside 0.25..4 or non-numeric falls back to 1.
-  - Particle count multiplier (lab only): a slider from 0.01 to 100 (step 0.01, default 1). Each group's particle count
+  - Particle count multiplier (lab only): a log-scaled slider from 0.01 to 100 (default 1; 1 sits in the middle of the track, the left half is 0.01-1, the right half 1-100; the number box beside it shows and accepts the true value). Each group's particle count
     becomes max(1, round(base * M)) where base is that group's own count slider (which keeps showing the base; a base of 0 stays 0).
     Applies live while dragging: a lower M removes surplus particles (newest array slots first), a higher M spawns the deficit
     at random positions like any other spawn. There is no ceiling: M = 100 on a 300-count group is 30,000 particles, and it will lag.

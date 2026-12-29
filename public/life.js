@@ -967,7 +967,17 @@
   }
 
   /** Whole sim steps to run per rendered frame for a Sim speed value (always >= 1). */
+  // Log-scaled slider track: p in [0,1] <-> value in [min,max] (min 0.01, max 100 puts 1 at p=0.5).
+  function trackToValue(p, min, max) {
+    p = Math.min(1, Math.max(0, +p));
+    const v = min * Math.pow(max / min, p);
+    return Math.min(max, Math.max(min, +v.toPrecision(3)));
+  }
+  function valueToTrack(v, min, max) {
+    v = Math.min(max, Math.max(min, +v));
+    return Math.log(v / min) / Math.log(max / min);
+  }
   function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
 
-  return { CONFIG, labSize, scaledCount, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
 });
