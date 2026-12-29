@@ -23,7 +23,21 @@ to share on your LAN). The server is a static file server for `public/` only. Po
 - **Groups**: rename, recolor, set count (0-1000), or remove (deletes the particles and its matrix
   row/column; destructive, undo by resetting). **Add group** appends a group with 200 particles,
   all cross cells 0 and a mildly negative self cell (-0.1).
-- **World**: interaction radius, friction, force strength.
+- **World**: interaction radius, friction, force strength, plus two optional caps, **Max density** and
+  **Max speed**, each with a **no max** checkbox. Both ship as "no max" (off), so the default physics is
+  unchanged. Unticking "no max" enables the slider; defaults when enabled are 40 neighbours (1-200, whole
+  numbers) and 100 world units/s (1-1000, continuous).
+  - Max density: the most OTHER particles allowed within one interaction radius of a particle. Above it,
+    that particle gets an extra push away from its neighbours, proportional to the excess.
+  - Max speed: velocity magnitude is clamped to the cap (direction kept); nothing else changes.
+- **Hold to reset**: press and hold ~600 ms without moving on a matrix cell, group count slider, group
+  color swatch or world slider to reset it to its default (a fill charges, then flashes). Moving more
+  than a few pixels cancels the hold and the normal drag takes over. Defaults: matrix cell = the preset's
+  value for that pair (user-added groups: cross 0, self -0.1); count = 300 (preset groups) / 200
+  (user-added); color = the preset color / the color the group was created with; Radius 70, Friction 5,
+  Strength 150; Max density / Max speed = "no max" ticked (their value also returns to 40 / 100).
+  Name fields and number boxes are not hold targets. Works while paused. On a color swatch a quick click
+  still opens the picker; a hold-reset does not.
 - **Sim**: pause/play (space), re-scatter positions, reset to the shipped preset (also clears saved state).
 - Everything applies live and is saved to `localStorage` on every change.
 
@@ -46,6 +60,12 @@ physics constants are the World sliders.
   `matrix * (1 - |2r - 1 - 0.3| / 0.7)` out to r=1, then 0. Both joins are exactly 0, so the force is continuous.
 - `strength`: acceleration (world units/s^2) at |force| = 1. No other multiplier is applied.
 - `friction`: velocity damping rate (1/s), `v *= exp(-friction * dt)`.
+- Max density (`DENSITY_EDGE_BAND`, `DENSITY_PUSH`): the neighbour count is soft, so it changes
+  continuously (a neighbour counts 1 inside `(1-0.1)*radius` and fades linearly to 0 at the radius; it is
+  never above the true integer count, so there is exactly no extra force at or below the cap). With
+  `rho` the soft count and `u` the mean unit vector toward the neighbours, the extra force is
+  `-DENSITY_PUSH * (rho - cap) * u` (0.2 force units per excess neighbour; scaled by `strength` like any force).
+- Max speed: after the velocity update, `|v|` above the cap is rescaled to the cap.
 - Timestep: one step per frame with `dt` = real frame time clamped to `[MIN_DT, MAX_DT]` = `[1/240, 1/30]` s,
   so a backgrounded tab cannot cause an explosive step.
 - World: fixed 1600 x 1000 torus (`WORLD_W/H`) with minimum-image wraparound; the canvas letterboxes it.

@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, sanitizeState, quantizeCell } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, sanitizeState, quantizeCell, defaultCount, defaultCell } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -30,14 +30,66 @@
   sim.sync(state.groups);
   let paused = false;
 
+  // ---- hold-to-reset ----------------------------------------------------------
+  /**
+   * Press and hold (CONFIG.HOLD_MS) without moving more than CONFIG.HOLD_MOVE_PX on `el` to call
+   * reset(). Moving further cancels, so normal drag/scrub is untouched. `fill` is the overlay
+   * element used for the charge progress + reset flash. Returns {fired}: true from the moment a
+   * hold resets until the pointer is released, so callers can ignore stray jitter in that window.
+   * Listens on window for move/up so it works even when the control captures the pointer.
+   */
+  function holdToReset(el, fill, reset, { onRelease } = {}) {
+    const hold = { fired: false };
+    fill.style.setProperty('--hold-ms', CONFIG.HOLD_MS + 'ms');
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const x0 = e.clientX, y0 = e.clientY;
+      hold.fired = false;
+      fill.classList.remove('flash');
+      void fill.offsetWidth; // restart the CSS animation if a previous hold just ended
+      fill.classList.add('charging');
+      const timer = setTimeout(() => {
+        hold.fired = true;
+        fill.classList.remove('charging');
+        fill.classList.add('flash');
+        reset();
+      }, CONFIG.HOLD_MS);
+      const move = (m) => {
+        if (Math.hypot(m.clientX - x0, m.clientY - y0) > CONFIG.HOLD_MOVE_PX) { clearTimeout(timer); fill.classList.remove('charging'); }
+      };
+      const end = (u) => {
+        clearTimeout(timer);
+        fill.classList.remove('charging');
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', end);
+        window.removeEventListener('pointercancel', end);
+        const fired = hold.fired;
+        hold.fired = false;
+        if (onRelease) onRelease(u, fired);
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', end);
+      window.addEventListener('pointercancel', end);
+    });
+    fill.addEventListener('animationend', (e) => { if (e.animationName === 'holdflash') fill.classList.remove('flash'); });
+    return hold;
+  }
+
   // ---- reusable slider + number pair -----------------------------------------
-  function sliderPair({ label, min, max, step, value, onInput }) {
+  function sliderPair({ label, min, max, step, value, onInput, getDefault, onReset }) {
     const wrap = document.createElement('div');
     wrap.className = 'ctl';
     const lab = label ? `<label>${label}</label>` : '';
-    wrap.innerHTML = `${lab}<input type="range" min="${min}" max="${max}" step="${step}"><input type="number" min="${min}" max="${max}" step="${step}">`;
+    wrap.innerHTML = `${lab}<span class="holdhost"><input type="range" min="${min}" max="${max}" step="${step}"><span class="hold-fill"></span></span><input type="number" min="${min}" max="${max}" step="${step}">`;
     const [range, num] = wrap.querySelectorAll('input');
     range.value = num.value = value;
+    if (getDefault) {
+      holdToReset(range, wrap.querySelector('.hold-fill'), () => {
+        range.value = num.value = getDefault(); // the number box mirrors the slider; it is not a hold target itself
+        onInput(+range.value);
+        if (onReset) onReset();
+      });
+    }
     range.addEventListener('input', () => { num.value = range.value; onInput(+range.value); });
     num.addEventListener('input', () => {
       if (num.value === '' || !Number.isFinite(+num.value)) return; // mid-typing, ignore
@@ -45,6 +97,7 @@
       range.value = v; onInput(v);
     });
     num.addEventListener('blur', () => { num.value = range.value; }); // snap display back into range
+    wrap.range = range; wrap.num = num;
     return wrap;
   }
 
@@ -58,7 +111,31 @@
       host.appendChild(sliderPair({
         label, min: lim.min, max: lim.max, step: lim.step, value: state.world[key],
         onInput: (v) => { state.world[key] = v; save(); },
+        getDefault: () => defaultState().world[key],
       }));
+    }
+    // Optional caps: a slider pair plus a "no max" checkbox. While "no max" is on the limit is fully
+    // disabled in the sim, so the slider is greyed out; unticking it enables the stored value.
+    const caps = [['maxDensity', 'noMaxDensity', 'Max density'], ['maxSpeed', 'noMaxSpeed', 'Max speed']];
+    for (const [key, flag, label] of caps) {
+      const lim = CONFIG.WORLD_LIMITS[key];
+      const pair = sliderPair({
+        label, min: lim.min, max: lim.max, step: lim.step, value: state.world[key],
+        onInput: (v) => { state.world[key] = v; save(); },
+        getDefault: () => defaultState().world[key],
+        // shipped default of a cap is "no max" ON, so a hold-reset re-ticks the box too
+        onReset: () => { state.world[flag] = true; sync(); save(); },
+      });
+      pair.classList.add('capctl');
+      const box = document.createElement('label');
+      box.className = 'nomax';
+      box.innerHTML = '<input type="checkbox"><span>no max</span>';
+      const cb = box.firstChild;
+      function sync() { cb.checked = state.world[flag]; pair.classList.toggle('off', cb.checked); pair.range.disabled = pair.num.disabled = cb.checked; }
+      cb.addEventListener('change', () => { state.world[flag] = cb.checked; sync(); save(); });
+      pair.appendChild(box);
+      sync();
+      host.appendChild(pair);
     }
   }
 
@@ -72,12 +149,21 @@
     state.groups.forEach((g, i) => {
       const row = document.createElement('div');
       row.className = 'group';
-      row.innerHTML = `<input type="color" aria-label="Color"><input type="text" maxlength="24" aria-label="Name"><button type="button" class="rm" title="Remove group" aria-label="Remove group">${icon('close')}</button>`;
+      row.innerHTML = `<span class="holdhost sw-host"><input type="color" aria-label="Color"><span class="hold-fill"></span></span><input type="text" maxlength="24" aria-label="Name"><button type="button" class="rm" title="Remove group" aria-label="Remove group">${icon('close')}</button>`;
       const [color, name] = row.querySelectorAll('input');
       const rm = row.querySelector('.rm');
       color.value = g.color;
       name.value = g.name;
       color.addEventListener('input', () => { g.color = color.value; save(); buildMatrix(); });
+      // The native picker opens on click, and cancelling pointerdown does not stop that click. So block
+      // pointer-driven clicks (detail > 0) outright, then reopen the picker ourselves on a quick release;
+      // a completed hold-reset releases without opening it. Keyboard activation (detail 0) is untouched.
+      color.addEventListener('click', (e) => { if (e.detail > 0) e.preventDefault(); });
+      color.addEventListener('pointerdown', (e) => { e.preventDefault(); color.focus(); });
+      holdToReset(color, row.querySelector('.hold-fill'), () => {
+        g.color = color.value = g.defColor;
+        save(); buildMatrix();
+      }, { onRelease: (u, fired) => { if (!fired && u.type === 'pointerup' && u.target === color) color.click(); } });
       name.addEventListener('input', () => { g.name = name.value; save(); buildMatrix(); });
       rm.addEventListener('click', () => {
         // Keep sim and model in lockstep: same index removed from both.
@@ -88,6 +174,7 @@
       row.appendChild(sliderPair({
         min: 0, max: CONFIG.MAX_COUNT, step: 1, value: g.count,
         onInput: (v) => { g.count = Math.round(v); save(); },
+        getDefault: () => defaultCount(g),
       }));
       host.appendChild(row);
     });
@@ -119,7 +206,8 @@
     cell.setAttribute('aria-valuemax', '1');
     cell.setAttribute('aria-label', `${state.groups[a].name} affected by ${state.groups[b].name}`);
     cell.title = cell.getAttribute('aria-label');
-    cell.innerHTML = '<div class="fill"></div><div class="val"></div>';
+        // order matters: paintCell uses firstChild (bar) and lastChild (label)
+    cell.innerHTML = '<div class="fill"></div><div class="hold-fill"></div><div class="val"></div>';
 
     const set = (v) => {
       v = quantizeCell(v); // 0.05 grid; also makes exact neutral easy to hit
@@ -132,6 +220,9 @@
       set(((e.clientX - r.left) / r.width) * 2 - 1);
     };
 
+    // Hold without moving = back to the factory value for this pair.
+    const hold = holdToReset(cell, cell.querySelector('.hold-fill'), () => set(defaultCell(state.groups, a, b)));
+
     // Shift-drag = fine relative scrub, for values the 52px absolute mapping can't hit.
     let fine = null;
     cell.addEventListener('pointerdown', (e) => {
@@ -142,7 +233,7 @@
       e.preventDefault();
     });
     cell.addEventListener('pointermove', (e) => {
-      if (!cell.hasPointerCapture(e.pointerId)) return;
+      if (!cell.hasPointerCapture(e.pointerId) || hold.fired) return; // after a hold-reset, jitter must not undo it
       if (e.shiftKey) {
         if (!fine) fine = { x: e.clientX, v: state.matrix[a][b] };
         set(fine.v + (e.clientX - fine.x) / 400);

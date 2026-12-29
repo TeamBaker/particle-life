@@ -261,3 +261,92 @@ test('matrix values always land on the 0.05 grid', () => {
   const d = L.defaultState();
   assert.deepEqual(d.matrix.map((r) => r.map(L.quantizeCell)), d.matrix);
 });
+
+// ---- world caps ------------------------------------------------------------
+function twoWorld(extra) {
+  return { groups: [{ name: 'A', color: '#fff', count: 0 }], matrix: [[0]], world: Object.assign({ radius: 100, friction: 0, strength: 500 }, extra) };
+}
+
+test('max speed clamps velocity magnitude, and is a no-op with "no max"', () => {
+  const run = (extra) => {
+    const sim = new L.Sim(CONFIG, rng(1));
+    sim.n = 1; sim.x[0] = 500; sim.y[0] = 500; sim.vx[0] = 300; sim.vy[0] = 400; // |v| = 500
+    sim.step(1 / 60, twoWorld(extra));
+    return Math.hypot(sim.vx[0], sim.vy[0]);
+  };
+  assert.ok(Math.abs(run({ noMaxSpeed: false, maxSpeed: 120 }) - 120) < 1e-3);
+  assert.ok(run({ noMaxSpeed: false, maxSpeed: 900 }) > 499, 'below the cap nothing changes');
+  assert.ok(Math.abs(run({ noMaxSpeed: true, maxSpeed: 120 }) - 500) < 1e-3);
+  assert.ok(Math.abs(run({}) - 500) < 1e-3);
+});
+
+test('max density pushes outward only above the cap (zero extra force at or below it)', () => {
+  // Particle 0 at the origin of a crowd of 6 neighbours all on its +x side, inside the full-weight zone.
+  const accel = (extra) => {
+    const sim = new L.Sim(CONFIG, rng(1));
+    sim.n = 7; sim.x[0] = 500; sim.y[0] = 500;
+    for (let k = 1; k <= 6; k++) { sim.x[k] = 530 + k; sim.y[k] = 500 + (k - 3.5) * 2; }
+    sim.step(1 / 60, twoWorld(extra));
+    return sim.vx[0];
+  };
+  const base = accel({});
+  assert.equal(accel({ noMaxDensity: false, maxDensity: 6 }), base, 'at the cap: identical');
+  assert.equal(accel({ noMaxDensity: false, maxDensity: 20 }), base, 'below the cap: identical');
+  assert.equal(accel({ noMaxDensity: true, maxDensity: 1 }), base, '"no max" disables it');
+  const over = accel({ noMaxDensity: false, maxDensity: 3 });
+  assert.ok(over < base, 'neighbours are at +x, so the extra push is toward -x');
+  assert.ok(accel({ noMaxDensity: false, maxDensity: 1 }) < over, 'grows with the excess');
+});
+
+test('density push is symmetric-crowd neutral and continuous across the radius edge', () => {
+  // A neighbour sliding across the radius edge must not change the push abruptly.
+  const push = (d) => {
+    const mk = (extra) => {
+      const sim = new L.Sim(CONFIG, rng(1));
+      sim.n = 3; sim.x[0] = 500; sim.y[0] = 500;
+      sim.x[1] = 540; sim.y[1] = 500; sim.x[2] = 500 + d; sim.y[2] = 540;
+      sim.step(1 / 60, twoWorld(extra));
+      return sim.vy[0];
+    };
+    return mk({ noMaxDensity: false, maxDensity: 1 }) - mk({});
+  };
+  const a = push(99.9), b = push(100.1);
+  assert.ok(Math.abs(a - b) < 0.5, `no popping at the edge (${a} vs ${b})`);
+});
+
+test('sanitizeState defaults missing cap fields to "no max"; old saves load cleanly', () => {
+  const s = L.sanitizeState({ groups: [{ name: 'Ember', color: '#ff6b5b', count: 300 }], matrix: [[0.5]], world: { radius: 70, friction: 5, strength: 150 } });
+  assert.equal(s.world.noMaxDensity, true);
+  assert.equal(s.world.noMaxSpeed, true);
+  assert.equal(s.world.maxDensity, CONFIG.DEFAULT_MAX_DENSITY);
+  assert.equal(s.world.maxSpeed, CONFIG.DEFAULT_MAX_SPEED);
+  const t = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxDensity: false, maxDensity: 12.7, noMaxSpeed: false, maxSpeed: 9999 } });
+  assert.deepEqual([t.world.noMaxDensity, t.world.maxDensity, t.world.noMaxSpeed, t.world.maxSpeed], [false, 13, false, 1000]);
+  const d = L.defaultState();
+  assert.equal(d.world.noMaxDensity && d.world.noMaxSpeed, true);
+});
+
+// ---- hold-to-reset defaults ---------------------------------------------------
+test('factory defaults: preset groups use the preset, user groups use creation values', () => {
+  const st = L.defaultState();
+  const u = L.addGroup(st, rng(5));
+  assert.equal(L.defaultCount(st.groups[0]), 300);
+  assert.equal(L.defaultCount(st.groups[u]), CONFIG.NEW_GROUP_COUNT);
+  assert.equal(L.defaultCell(st.groups, 1, 2), L.defaultState().matrix[1][2]);
+  assert.equal(L.defaultCell(st.groups, u, u), CONFIG.NEW_GROUP_SELF);
+  assert.equal(L.defaultCell(st.groups, 0, u), CONFIG.NEW_GROUP_CROSS);
+  assert.equal(st.groups[u].defColor, st.groups[u].color);
+  // identity survives removing an earlier group and a save/load round trip
+  L.removeGroup(st, 0);
+  const back = L.sanitizeState(JSON.parse(JSON.stringify(st)));
+  assert.equal(L.defaultCell(back.groups, 0, 1), L.defaultState().matrix[1][2]);
+  assert.equal(back.groups[0].defColor, '#6fdc8c');
+});
+
+test('old saves (no preset field) recognise shipped groups by name', () => {
+  const s = L.sanitizeState({ groups: [{ name: 'Tide', color: '#123456', count: 5 }, { name: 'Mine', color: '#654321', count: 5 }], matrix: [[0, 0], [0, 0]] });
+  assert.equal(s.groups[0].preset, 2);
+  assert.equal(s.groups[0].defColor, '#5ab0ff');
+  assert.equal(s.groups[1].preset, -1);
+  assert.equal(s.groups[1].defColor, '#654321');
+});

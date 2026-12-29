@@ -42,7 +42,29 @@
       radius: { min: 20, max: 200, step: 1 },
       friction: { min: 0, max: 20, step: 0.1 },
       strength: { min: 0, max: 2000, step: 10 },
+      // Optional caps (off by default via the "no max" flags). maxDensity = most OTHER particles
+      // allowed within one interaction radius (a count); maxSpeed = velocity magnitude, world units/s.
+      maxDensity: { min: 1, max: 200, step: 1 },
+      maxSpeed: { min: 1, max: 1000, step: 0.5 },
     },
+    // Values a cap takes when the user first unticks "no max". Density 40 is ~3x the uniform average
+    // neighbour count at the default preset (~14), so only genuinely tight clumps get thinned.
+    // Speed 100 is roughly 3x the typical speed at the default strength/friction.
+    DEFAULT_MAX_DENSITY: 40,
+    DEFAULT_MAX_SPEED: 100,
+
+    // Density cap: the neighbour count is "soft" so it varies continuously. A neighbour counts fully
+    // when closer than (1 - DENSITY_EDGE_BAND) * radius and fades linearly to 0 at the radius, so a
+    // particle crossing the radius edge nudges the count by a fraction instead of popping by 1.
+    // The count never exceeds the true integer count, so no push occurs at or below the cap.
+    DENSITY_EDGE_BAND: 0.1,
+    // Outward push, in force units (same scale as the force law, multiplied by `strength` like any
+    // force) per unit of excess neighbours, aimed away from the neighbours' mean direction.
+    DENSITY_PUSH: 0.2,
+
+    // Hold-to-reset gesture: press this long without moving more than HOLD_MOVE_PX to reset a value.
+    HOLD_MS: 600,
+    HOLD_MOVE_PX: 4,
 
     DOT_RADIUS: 3, // render only, world units
     STORAGE_KEY: 'particle-life.v1',
@@ -86,6 +108,10 @@
       { name: 'Dusk', color: '#b58cff', count: 300 },
       { name: 'Sol', color: '#ffd45e', count: 300 },
     ];
+    // `preset` = index into this table (-1 for user-added groups) and `defColor` = the color the
+    // group was born with: together they are what hold-to-reset restores, and they must survive
+    // renames, removals of other groups and reloads.
+    groups.forEach((g, i) => { g.preset = i; g.defColor = g.color; });
     const matrix = [
       [0.6, 0.5, 0.0, 0.0, -0.4],
       [-0.4, 0.5, 0.5, 0.0, 0.0],
@@ -93,7 +119,14 @@
       [0.0, 0.0, -0.4, 0.5, 0.5],
       [0.5, 0.0, 0.0, -0.4, 0.6],
     ];
-    return { groups, matrix, world: { radius: 70, friction: 5, strength: 150 } };
+    return {
+      groups, matrix,
+      world: {
+        radius: 70, friction: 5, strength: 150,
+        maxDensity: CONFIG.DEFAULT_MAX_DENSITY, maxSpeed: CONFIG.DEFAULT_MAX_SPEED,
+        noMaxDensity: true, noMaxSpeed: true, // shipped behaviour: both caps off
+      },
+    };
   }
 
   function hslToHex(h, s, l) {
@@ -121,7 +154,8 @@
   function addGroup(state, rng) {
     if (state.groups.length >= CONFIG.MAX_GROUPS) return -1;
     const n = state.groups.length;
-    state.groups.push({ name: nextGroupName(state), color: randomColor(rng), count: CONFIG.NEW_GROUP_COUNT });
+    const color = randomColor(rng);
+    state.groups.push({ name: nextGroupName(state), color, count: CONFIG.NEW_GROUP_COUNT, preset: -1, defColor: color });
     for (const row of state.matrix) row.push(CONFIG.NEW_GROUP_CROSS);
     const row = new Array(n + 1).fill(CONFIG.NEW_GROUP_CROSS);
     row[n] = CONFIG.NEW_GROUP_SELF;
@@ -138,6 +172,19 @@
     return true;
   }
 
+  /** Factory count for a group: the preset's for preset groups, NEW_GROUP_COUNT for user-added ones. */
+  function defaultCount(g) {
+    return g.preset >= 0 ? defaultState().groups[g.preset].count : CONFIG.NEW_GROUP_COUNT;
+  }
+
+  /** Factory value of matrix cell (a,b): the preset's when both groups are preset groups, else what
+   *  a freshly added group would have had (self NEW_GROUP_SELF, cross NEW_GROUP_CROSS). */
+  function defaultCell(groups, a, b) {
+    const pa = groups[a].preset, pb = groups[b].preset;
+    if (pa >= 0 && pb >= 0) return defaultState().matrix[pa][pb];
+    return a === b ? CONFIG.NEW_GROUP_SELF : CONFIG.NEW_GROUP_CROSS;
+  }
+
   /**
    * Validates untrusted (localStorage) data. Returns a clean state or null, so a
    * corrupted/old save can never crash the sim; callers fall back to the preset.
@@ -147,18 +194,39 @@
       if (!raw || typeof raw !== 'object' || !Array.isArray(raw.groups) || !Array.isArray(raw.matrix)) return null;
       const n = raw.groups.length;
       if (n > CONFIG.MAX_GROUPS || raw.matrix.length !== n) return null;
-      const groups = raw.groups.map((g, i) => ({
-        name: typeof g.name === 'string' ? g.name.slice(0, 24) : 'Group ' + (i + 1),
-        color: /^#[0-9a-fA-F]{6}$/.test(g.color) ? g.color.toLowerCase() : '#888888',
-        count: Number.isFinite(+g.count) ? Math.round(clamp(+g.count, 0, CONFIG.MAX_COUNT)) : 0,
-      }));
+      const hex = (c) => (/^#[0-9a-fA-F]{6}$/.test(c) ? c.toLowerCase() : null);
+      const presets = defaultState().groups, usedPreset = new Set();
+      const groups = raw.groups.map((g, i) => {
+        const color = hex(g.color) || '#888888';
+        // Saves from <= v1.0.1 carry no `preset`; recognise the shipped groups by their exact
+        // name so their factory defaults still apply. Anything else counts as user-added.
+        let preset = Number.isInteger(g.preset) && g.preset >= 0 && g.preset < presets.length ? g.preset
+          : g.preset === undefined ? presets.findIndex((p) => p.name === g.name) : -1;
+        if (usedPreset.has(preset)) preset = -1; // a preset identity can only belong to one group
+        if (preset >= 0) usedPreset.add(preset);
+        return {
+          name: typeof g.name === 'string' ? g.name.slice(0, 24) : 'Group ' + (i + 1),
+          color,
+          count: Number.isFinite(+g.count) ? Math.round(clamp(+g.count, 0, CONFIG.MAX_COUNT)) : 0,
+          preset,
+          defColor: preset >= 0 ? presets[preset].color : hex(g.defColor) || color,
+        };
+      });
       const matrix = raw.matrix.map((row) => {
         if (!Array.isArray(row) || row.length !== n) throw new Error('matrix not square');
         return row.map((v) => (Number.isFinite(+v) ? quantizeCell(v) : 0));
       });
       const L = CONFIG.WORLD_LIMITS, d = defaultState().world, w = raw.world || {};
       const pick = (k) => (Number.isFinite(+w[k]) ? clamp(+w[k], L[k].min, L[k].max) : d[k]);
-      return { groups, matrix, world: { radius: pick('radius'), friction: pick('friction'), strength: pick('strength') } };
+      // Caps are off unless the save explicitly says otherwise (old saves have no such fields).
+      return {
+        groups, matrix,
+        world: {
+          radius: pick('radius'), friction: pick('friction'), strength: pick('strength'),
+          maxDensity: Math.round(pick('maxDensity')), maxSpeed: pick('maxSpeed'),
+          noMaxDensity: w.noMaxDensity !== false, noMaxSpeed: w.noMaxSpeed !== false,
+        },
+      };
     } catch (e) {
       return null;
     }
@@ -350,6 +418,12 @@
       const beta = cfg.REPEL_CORE, coreD = beta * rmax, kCore = 1 / coreD;
       const midD = ((1 + beta) / 2) * rmax, kLobe = 2 / ((1 - beta) * rmax);
       const strength = state.world.strength, damp = Math.exp(-state.world.friction * dt);
+      // A cap is active only when its "no max" flag is explicitly false and the value is usable,
+      // so worlds without these fields (older callers, tests) behave exactly as before.
+      const wd = state.world;
+      const dCap = wd.noMaxDensity === false && Number.isFinite(+wd.maxDensity) ? +wd.maxDensity : Infinity;
+      const vCap = wd.noMaxSpeed === false && Number.isFinite(+wd.maxSpeed) ? +wd.maxSpeed : Infinity;
+      const densOn = dCap !== Infinity, edgeD = cfg.DENSITY_EDGE_BAND * rmax, pushK = cfg.DENSITY_PUSH;
 
       // Flatten each frame so matrix edits land on the very next step.
       const M = new Float64Array(G * G);
@@ -370,7 +444,7 @@
           const shiftX = grid.shiftX, shiftY = grid.shiftY;
           for (let p = s0; p < e0; p++) {
             const xi = sx[p], yi = sy[p], row = st[p] * G;
-            let fx = 0, fy = 0;
+            let fx = 0, fy = 0, rho = 0, ux = 0, uy = 0; // rho = soft neighbour count, (ux,uy) = its weighted direction sum
             for (let k = 0; k < nc; k++) {
               const cell = scratch[k], ox = shiftX[k], oy = shiftY[k];
               for (let q = cellStart[cell], qe = cellStart[cell + 1]; q < qe; q++) {
@@ -383,11 +457,24 @@
                 // s = force/d, so dx*s is the force component along dx
                 const s = d < coreD ? kCore - invd : M[row + st[q]] * (invd - kLobe * Math.abs(1 - midD * invd));
                 fx += dx * s; fy += dy * s;
+                if (densOn) {
+                  const c = Math.min(1, (rmax - d) / edgeD); // soft membership, see DENSITY_EDGE_BAND
+                  rho += c; ux += dx * invd * c; uy += dy * invd * c;
+                }
               }
             }
+            if (densOn && rho > dCap) {
+              // excess * (mean unit vector toward neighbours), reversed: points away from the crowd
+              const k = pushK * (rho - dCap) / rho;
+              fx -= ux * k; fy -= uy * k;
+            }
             const i = order[p];
-            vx[i] = vx[i] * damp + fx * strength * dt;
-            vy[i] = vy[i] * damp + fy * strength * dt;
+            let nvx = vx[i] * damp + fx * strength * dt, nvy = vy[i] * damp + fy * strength * dt;
+            if (vCap !== Infinity) {
+              const v2 = nvx * nvx + nvy * nvy;
+              if (v2 > vCap * vCap) { const k = vCap / Math.sqrt(v2); nvx *= k; nvy *= k; } // rescale, keep direction
+            }
+            vx[i] = nvx; vy[i] = nvy;
           }
         }
       }
@@ -401,5 +488,5 @@
     }
   }
 
-  return { CONFIG, force, defaultState, quantizeCell, addGroup, removeGroup, sanitizeState, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, sanitizeState, randomColor, hslToHex, Grid, Sim };
 });
