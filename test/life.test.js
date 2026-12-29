@@ -509,3 +509,45 @@ test('stress: strong self-attracting blob with a strong density force settles (n
   assert.ok(Math.max(...lateSpread) - Math.min(...lateSpread) < 0.15 * mean, 'late spread steady: ' + lateSpread.join(','));
   assert.ok(Math.max(...lateV) < 0.35 * on.peak, 'late peak speed settled well below the early peak: ' + lateV.join(',') + ' vs ' + on.peak);
 });
+
+test('simSpeed: sanitizeState round-trip + invalid -> 1; two steps at speed 2 go ~2x one step', () => {
+  const st = L.defaultState();
+  assert.equal(st.world.simSpeed, 1);
+  st.world.simSpeed = 4.5;
+  assert.equal(L.sanitizeState(JSON.parse(JSON.stringify(st))).world.simSpeed, 4.5);
+  for (const bad of ['abc', null, NaN, '']) { const s = JSON.parse(JSON.stringify(st)); s.world.simSpeed = bad; assert.equal(L.sanitizeState(s).world.simSpeed, 1); }
+  assert.equal(L.stepsPerFrame(1), 1);
+  assert.equal(L.stepsPerFrame(2), 2);
+  assert.equal(L.stepsPerFrame(0.2), 1);
+  const free = (steps) => {
+    const s = L.defaultState(); s.groups = s.groups.slice(0, 1); s.matrix = [[0]]; s.materials = []; s.objects = [];
+    s.world.friction = 0;
+    const sim = new L.Sim(L.CONFIG, () => 0.5);
+    const i = sim.n++; sim.x[i] = 100; sim.y[i] = 100; sim.vx[i] = 50; sim.vy[i] = 0; sim.type[i] = 0;
+    for (let k = 0; k < steps; k++) sim.step(0.02, s);
+    return sim.x[i] - 100;
+  };
+  const one = free(1), two = free(L.stepsPerFrame(2));
+  assert.ok(one > 0);
+  assert.ok(Math.abs(two / one - 2) < 0.05, `ratio ${two / one}`);
+});
+
+test('simSpeed: slider range is 1..500; out-of-range stored values clamp back into it', () => {
+  assert.deepEqual(CONFIG.WORLD_LIMITS.simSpeed, { min: 1, max: 500, step: 1 });
+  const st = L.defaultState();
+  for (const [v, want] of [[500, 500], [501, 500], [700, 500], [1e9, 500], [25, 25], [1, 1], [0, 1], [-3, 1], ['12', 12]]) {
+    const s = JSON.parse(JSON.stringify(st)); s.world.simSpeed = v;
+    assert.equal(L.sanitizeState(s).world.simSpeed, want, `simSpeed ${v} should restore as ${want}`);
+  }
+});
+
+test('simSpeed: stepsPerFrame follows the slider limit (1..500) in both directions', () => {
+  assert.equal(L.stepsPerFrame(1), 1);
+  assert.equal(L.stepsPerFrame(25), 25);
+  assert.equal(L.stepsPerFrame(500), 500);
+  assert.equal(L.stepsPerFrame(501), 500);
+  assert.equal(L.stepsPerFrame(1e9), 500);
+  assert.equal(L.stepsPerFrame(0), 1);
+  assert.equal(L.stepsPerFrame(-10), 1);
+  assert.equal(L.stepsPerFrame('abc'), 1);
+});

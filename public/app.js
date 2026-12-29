@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, quantizeCell, defaultCount, defaultCell } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -133,6 +133,23 @@
         if (num.value !== '' && Number.isFinite(+num.value) && +num.value >= min) return;
         state.world[key] = num.value = defaultState().world[key]; save();
       });
+      host.appendChild(pair);
+    }
+    // Sim speed: range slider, 1..500 whole physics steps per rendered frame. Takes effect live while
+    // dragging; the number beside it is a plain readout. Hold ~600 ms to reset to 1.
+    {
+      const key = 'simSpeed', lim = CONFIG.WORLD_LIMITS.simSpeed;
+      const pair = document.createElement('div');
+      pair.className = 'ctl';
+      pair.innerHTML = `<label>Sim speed</label><span class="holdhost"><input type="range" min="${lim.min}" max="${lim.max}" step="${lim.step}" aria-label="Sim speed"><span class="hold-fill"></span></span><output></output>`;
+      const range = pair.querySelector('input'), out = pair.querySelector('output');
+      range.value = state.world[key]; // state comes from sanitizeState, so it is already inside [min, max]
+      out.value = range.value; // the readout mirrors the thumb's actual value
+      holdToReset(range, pair.querySelector('.hold-fill'), () => {
+        state.world[key] = defaultState().world[key];
+        range.value = state.world[key]; out.value = range.value; save();
+      });
+      range.addEventListener('input', () => { state.world[key] = +range.value; out.value = range.value; save(); });
       host.appendChild(pair);
     }
     // Max speed: a plain number input plus a "no max" checkbox. While "no max" is on the cap is disabled
@@ -688,7 +705,7 @@
     const dt = (now - last) / 1000;
     last = now;
     sim.sync(state.groups); // applies count edits even while paused
-    if (!paused) sim.step(dt, state); // Sim clamps dt to [MIN_DT, MAX_DT]
+    if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) sim.step(dt, state); // Sim clamps dt to [MIN_DT, MAX_DT]
     draw();
     fpsFrames++;
     if (now - fpsT >= 500) {
