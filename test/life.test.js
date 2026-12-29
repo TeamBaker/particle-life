@@ -321,7 +321,13 @@ test('sanitizeState defaults missing cap fields to "no max"; old saves load clea
   assert.equal(s.world.maxDensity, CONFIG.DEFAULT_MAX_DENSITY);
   assert.equal(s.world.maxSpeed, CONFIG.DEFAULT_MAX_SPEED);
   const t = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxDensity: false, maxDensity: 12.7, noMaxSpeed: false, maxSpeed: 9999 } });
-  assert.deepEqual([t.world.noMaxDensity, t.world.maxDensity, t.world.noMaxSpeed, t.world.maxSpeed], [false, 13, false, 1000]);
+  assert.deepEqual([t.world.noMaxDensity, t.world.maxDensity, t.world.noMaxSpeed, t.world.maxSpeed], [false, 13, false, 9999]);
+  const big = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxDensity: false, maxDensity: 5000, noMaxSpeed: false, maxSpeed: 50000 } });
+  assert.deepEqual([big.world.noMaxDensity, big.world.maxDensity, big.world.noMaxSpeed, big.world.maxSpeed], [false, 5000, false, 50000], 'no ceiling');
+  for (const bad of [0, 0.5, -3, 'abc', null, NaN, Infinity]) {
+    const g = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxDensity: false, maxDensity: bad, noMaxSpeed: false, maxSpeed: bad } });
+    assert.deepEqual([g.world.noMaxDensity, g.world.maxDensity, g.world.noMaxSpeed, g.world.maxSpeed], [true, CONFIG.DEFAULT_MAX_DENSITY, true, CONFIG.DEFAULT_MAX_SPEED], 'garbage -> no max: ' + bad);
+  }
   const d = L.defaultState();
   assert.equal(d.world.noMaxDensity && d.world.noMaxSpeed, true);
 });

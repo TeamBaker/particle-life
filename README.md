@@ -25,18 +25,19 @@ to share on your LAN). The server is a static file server for `public/` only. Po
   all cross cells 0 and a mildly negative self cell (-0.1).
 - **World**: interaction radius, friction, force strength, plus two optional caps, **Max density** and
   **Max speed**, each with a **no max** checkbox. Both ship as "no max" (off), so the default physics is
-  unchanged. Unticking "no max" enables the slider; defaults when enabled are 40 neighbours (1-200, whole
-  numbers) and 100 world units/s (1-1000, continuous).
+  unchanged. Each is a plain number input with no upper limit (type 5000 or 50000 if you like; anything
+  non-numeric or below 1 falls back to "no max"). Unticking "no max" enables the typed value; the
+  starting values are 40 neighbours (whole numbers) and 100 world units/s.
   - Max density: the most OTHER particles allowed within one interaction radius of a particle. Above it,
     that particle gets an extra push away from its neighbours, proportional to the excess.
   - Max speed: velocity magnitude is clamped to the cap (direction kept); nothing else changes.
 - **Hold to reset**: press and hold ~600 ms without moving on a matrix cell, group count slider, group
-  color swatch or world slider to reset it to its default (a fill charges, then flashes). Moving more
+  color swatch, world slider or Max density / Max speed number input to reset it to its default (a fill charges, then flashes). Moving more
   than a few pixels cancels the hold and the normal drag takes over. Defaults: matrix cell = the preset's
   value for that pair (user-added groups: cross 0, self -0.1); count = 300 (preset groups) / 200
   (user-added); color = the preset color / the color the group was created with; Radius 70, Friction 5,
   Strength 150; Max density / Max speed = "no max" ticked (their value also returns to 40 / 100).
-  Name fields and number boxes are not hold targets. Works while paused. On a color swatch a quick click
+  Name fields and the number boxes beside sliders are not hold targets. Works while paused. On a color swatch a quick click
   still opens the picker; a hold-reset does not.
 - **Sim**: pause/play (space), re-scatter positions, reset to the shipped preset (also clears saved state).
 - Everything applies live and is saved to `localStorage` on every change.

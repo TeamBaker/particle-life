@@ -42,10 +42,8 @@
       radius: { min: 20, max: 200, step: 1 },
       friction: { min: 0, max: 20, step: 0.1 },
       strength: { min: 0, max: 2000, step: 10 },
-      // Optional caps (off by default via the "no max" flags). maxDensity = most OTHER particles
-      // allowed within one interaction radius (a count); maxSpeed = velocity magnitude, world units/s.
-      maxDensity: { min: 1, max: 200, step: 1 },
-      maxSpeed: { min: 1, max: 1000, step: 0.5 },
+      // maxDensity / maxSpeed are deliberately NOT here: they are plain typed numbers with no ceiling
+      // (see sanitizeState), so a user can set any cap they like.
     },
     // Values a cap takes when the user first unticks "no max". Density 40 is ~3x the uniform average
     // neighbour count at the default preset (~14), so only genuinely tight clumps get thinned.
@@ -219,13 +217,18 @@
       });
       const L = CONFIG.WORLD_LIMITS, d = defaultState().world, w = raw.world || {};
       const pick = (k) => (Number.isFinite(+w[k]) ? clamp(+w[k], L[k].min, L[k].max) : d[k]);
-      // Caps are off unless the save explicitly says otherwise (old saves have no such fields).
+      // Caps are off unless the save explicitly says otherwise (old saves have no such fields). They have
+      // no upper bound, so only validity is checked: a non-finite or < 1 value is garbage and falls back
+      // to the shipped "no max" state with the default number.
+      const capOk = (k) => Number.isFinite(+w[k]) && +w[k] >= 1;
+      const cap = (k, flag) => (capOk(k) ? [+w[k], w[flag] !== false] : [d[k], true]);
+      const [maxDensity, noMaxDensity] = cap('maxDensity', 'noMaxDensity');
+      const [maxSpeed, noMaxSpeed] = cap('maxSpeed', 'noMaxSpeed');
       return {
         groups, matrix,
         world: {
           radius: pick('radius'), friction: pick('friction'), strength: pick('strength'),
-          maxDensity: Math.round(pick('maxDensity')), maxSpeed: pick('maxSpeed'),
-          noMaxDensity: w.noMaxDensity !== false, noMaxSpeed: w.noMaxSpeed !== false,
+          maxDensity: Math.round(maxDensity), maxSpeed, noMaxDensity, noMaxSpeed,
         },
       };
     } catch (e) {

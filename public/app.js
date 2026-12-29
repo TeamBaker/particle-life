@@ -114,26 +114,35 @@
         getDefault: () => defaultState().world[key],
       }));
     }
-    // Optional caps: a slider pair plus a "no max" checkbox. While "no max" is on the limit is fully
-    // disabled in the sim, so the slider is greyed out; unticking it enables the stored value.
+    // Optional caps: a plain number input (no max attribute, no clamp: any value may be typed) plus a
+    // "no max" checkbox. While "no max" is on the cap is disabled in the sim, so the input is greyed out;
+    // unticking it enables the typed value.
     const caps = [['maxDensity', 'noMaxDensity', 'Max density'], ['maxSpeed', 'noMaxSpeed', 'Max speed']];
     for (const [key, flag, label] of caps) {
-      const lim = CONFIG.WORLD_LIMITS[key];
-      const pair = sliderPair({
-        label, min: lim.min, max: lim.max, step: lim.step, value: state.world[key],
-        onInput: (v) => { state.world[key] = v; save(); },
-        getDefault: () => defaultState().world[key],
-        // shipped default of a cap is "no max" ON, so a hold-reset re-ticks the box too
-        onReset: () => { state.world[flag] = true; sync(); save(); },
+      const pair = document.createElement('div');
+      pair.className = 'ctl capctl';
+      pair.innerHTML = `<label>${label}</label><span class="holdhost"><input type="number" min="1" step="any"><span class="hold-fill"></span></span><label class="nomax"><input type="checkbox"><span>no max</span></label>`;
+      const host2 = pair.querySelector('.holdhost');
+      const num = host2.firstChild, cb = pair.querySelector('.nomax input');
+      num.value = state.world[key];
+      function sync() { cb.checked = state.world[flag]; pair.classList.toggle('off', cb.checked); num.disabled = cb.checked; }
+      // Hold listens on the wrapper, not the input: a disabled input (the shipped "no max" state) gets no
+      // pointer events, but a hold-reset must still work there.
+      holdToReset(host2, host2.querySelector('.hold-fill'), () => {
+        state.world[key] = num.value = defaultState().world[key];
+        state.world[flag] = true; sync(); save(); // shipped default of a cap is "no max" ON
       });
-      pair.classList.add('capctl');
-      const box = document.createElement('label');
-      box.className = 'nomax';
-      box.innerHTML = '<input type="checkbox"><span>no max</span>';
-      const cb = box.firstChild;
-      function sync() { cb.checked = state.world[flag]; pair.classList.toggle('off', cb.checked); pair.range.disabled = pair.num.disabled = cb.checked; }
+      num.addEventListener('input', () => {
+        if (num.value === '' || !Number.isFinite(+num.value) || +num.value < 1) return; // mid-typing, ignore
+        state.world[key] = +num.value; save();
+      });
+      // Leaving the box with garbage falls back to the shipped "no max" state, same as sanitizeState.
+      num.addEventListener('blur', () => {
+        if (num.value !== '' && Number.isFinite(+num.value) && +num.value >= 1) return;
+        state.world[key] = num.value = defaultState().world[key];
+        state.world[flag] = true; sync(); save();
+      });
       cb.addEventListener('change', () => { state.world[flag] = cb.checked; sync(); save(); });
-      pair.appendChild(box);
       sync();
       host.appendChild(pair);
     }

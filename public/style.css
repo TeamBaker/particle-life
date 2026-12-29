@@ -38,8 +38,8 @@ button.small { padding: 4px 8px; }
 /* slider + numeric pair */
 .ctl { display: grid; grid-template-columns: 80px 1fr 62px; align-items: center; gap: 8px; margin: 6px 0; }
 .ctl label { color: var(--dim); }
-.ctl.capctl { grid-template-columns: 80px 1fr 62px auto; }
-.capctl.off .holdhost, .capctl.off input[type=number] { opacity: .45; }
+.ctl.capctl { grid-template-columns: 80px 1fr auto; }
+.capctl.off .holdhost { opacity: .45; }
 .nomax { display: flex; align-items: center; gap: 4px; color: var(--dim); white-space: nowrap; cursor: pointer; }
 .nomax input { margin: 0; accent-color: var(--accent); }
 input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
