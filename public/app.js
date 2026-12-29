@@ -227,7 +227,22 @@
       sync();
       host.appendChild(pair);
     }
+    // Tag rows by tab (append order above): 0-4 + max speed = Game dev, sim speed / map scale / count mult = World.
+    const rows = [...host.children], worldRows = new Set([5, 6, 7]);
+    rows.forEach((r, i) => { r.dataset.wtab = worldRows.has(i) ? 'world' : 'game'; });
+    applyWorldTab();
   }
+
+  // World section sub-tabs: visibility only. Rows stay in the DOM, keep values, keep applying live.
+  let worldTab = 'world';
+  function applyWorldTab() {
+    for (const r of document.querySelectorAll('#world-controls > [data-wtab]')) r.style.display = r.dataset.wtab === worldTab ? '' : 'none';
+    for (const [id, t] of [['#wtab-world', 'world'], ['#wtab-game', 'game']]) {
+      $(id).classList.toggle('sel', worldTab === t); $(id).setAttribute('aria-selected', String(worldTab === t));
+    }
+  }
+  $('#wtab-world').addEventListener('click', () => { worldTab = 'world'; applyWorldTab(); });
+  $('#wtab-game').addEventListener('click', () => { worldTab = 'game'; applyWorldTab(); });
 
   // ---- groups -----------------------------------------------------------------
   function buildGroups() {

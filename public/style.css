@@ -135,7 +135,7 @@ label.auto .autotag { display: block; }
 /* ---- creatures + main world ---- */
 body.mode-main .lab-only { display: none !important; }
 body:not(.mode-main) .main-only { display: none !important; }
-#tabs { display: flex; gap: 4px; padding: 10px 0 4px; }
+#tabs, .subtabs { display: flex; gap: 4px; padding: 10px 0 4px; }
 .tab { flex: 1; justify-content: center; }
 .tab.sel { background: #26324a; border-color: var(--accent); color: #fff; }
 .addc { display: flex; gap: 6px; align-items: center; }

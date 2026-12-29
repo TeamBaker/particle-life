@@ -24,7 +24,10 @@ to share on your LAN). The server is a static file server for `public/` only. Po
   row/column; destructive, undo by resetting). **Add group** appends a group with 200 particles,
   all cross cells 0 and a mildly negative self cell (-0.1).
 - **World**: interaction radius, friction, force strength, **Density radius**, **Density strength** and an
-  optional **Max speed** cap.
+  optional **Max speed** cap. The World section has two tabs under its heading (visibility only; hidden rows keep
+  their values, keep applying live and keep persisting):
+  - **World** (default on every load): Sim speed, Map scale, Particle count multiplier.
+  - **Game dev**: Radius, Friction, Strength, Density radius, Density strength, Max speed.
   - Density radius / Density strength: plain number inputs with no upper limit (radius min 1, strength min 0).
     Every pair of particles closer than Density radius pushes apart; Density strength 0 (the shipped
     default, radius 25) turns the force off, so the default physics is unchanged. It is independent of the
