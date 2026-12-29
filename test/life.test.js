@@ -439,15 +439,15 @@ test('density defaults and persistence round-trip; old maxDensity saves drop tho
   assert.equal(L.sanitizeState({ groups: [{}], matrix: [[0]], world: { densityStrength: 0 } }).world.densityStrength, 0);
 });
 
-test('sanitizeState: Max speed defaults to "no max"; garbage falls back', () => {
+test('sanitizeState: Max speed defaults to capped at 100; garbage falls back', () => {
   const s = L.sanitizeState({ groups: [{ name: 'Ember', color: '#ff6b5b', count: 300 }], matrix: [[0.5]], world: { radius: 70, friction: 5, strength: 150 } });
-  assert.equal(s.world.noMaxSpeed, true);
+  assert.equal(s.world.noMaxSpeed, false);
   assert.equal(s.world.maxSpeed, CONFIG.DEFAULT_MAX_SPEED);
   const t = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxSpeed: false, maxSpeed: 50000 } });
   assert.deepEqual([t.world.noMaxSpeed, t.world.maxSpeed], [false, 50000]);
   for (const bad of [0, 0.5, -3, 'abc', null, NaN, Infinity]) {
     const g = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxSpeed: false, maxSpeed: bad } });
-    assert.deepEqual([g.world.noMaxSpeed, g.world.maxSpeed], [true, CONFIG.DEFAULT_MAX_SPEED], 'garbage: ' + bad);
+    assert.deepEqual([g.world.noMaxSpeed, g.world.maxSpeed], [false, CONFIG.DEFAULT_MAX_SPEED], 'garbage: ' + bad);
   }
 });
 
@@ -507,7 +507,9 @@ test('stress: strong self-attracting blob with a strong density force settles (n
   const lateSpread = on.spread.slice(-5), lateV = on.peaks.slice(-5);
   const mean = lateSpread.reduce((a, b) => a + b) / 5;
   assert.ok(Math.max(...lateSpread) - Math.min(...lateSpread) < 0.15 * mean, 'late spread steady: ' + lateSpread.join(','));
-  assert.ok(Math.max(...lateV) < 0.35 * on.peak, 'late peak speed settled well below the early peak: ' + lateV.join(',') + ' vs ' + on.peak);
+  // The owner's default caps |v| at 100, so the early peak reads exactly the cap; "settled" means the late
+  // peaks sit well below that cap (no boom-reform pulsing back up to it), not a ratio against the clamped peak.
+  assert.ok(Math.max(...lateV) < 0.6 * 100, 'late peak speed well below the 100 cap (no pulsing): ' + lateV.join(',') + ' vs early peak ' + on.peak);
 });
 
 test('simSpeed: sanitizeState round-trip + invalid -> 1; two steps at speed 2 go ~2x one step', () => {
@@ -597,7 +599,7 @@ test('sanitize: mapScale / countMult out-of-range and garbage fall back to 1, va
 test('scaled lab torus wraps at W*S; main sim and CONFIG stay 1600x1000', () => {
   const { Sim, CONFIG, defaultState } = require('../public/life.js');
   const st = defaultState(); st.groups = st.groups.slice(0, 1); st.matrix = [[0]]; st.groups[0].count = 1;
-  st.world.friction = 0; st.world.strength = 0;
+  st.world.friction = 0; st.world.strength = 0; st.world.noMaxSpeed = true; // wrap geometry test: the 1000-speed setup must not hit the owner's 100 cap
   const lab = new Sim(CONFIG, () => 0.5), main = new Sim(CONFIG, () => 0.5);
   lab.setWorldSize(3200, 2000);
   assert.equal(CONFIG.WORLD_W, 1600); assert.equal(main.cfg.WORLD_W, 1600);

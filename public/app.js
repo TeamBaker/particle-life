@@ -211,7 +211,7 @@
       // pointer events, but a hold-reset must still work there.
       holdToReset(host2, host2.querySelector('.hold-fill'), () => {
         state.world[key] = num.value = defaultState().world[key];
-        state.world[flag] = true; sync(); save(); // shipped default of a cap is "no max" ON
+        state.world[flag] = defaultState().world[flag]; sync(); save(); // owner default: capped at 100 (checkbox off)
       });
       num.addEventListener('input', () => {
         if (num.value === '' || !Number.isFinite(+num.value) || +num.value < 1) return; // mid-typing, ignore

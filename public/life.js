@@ -126,7 +126,7 @@
       groups, matrix,
       world: {
         radius: 70, friction: 5, strength: 150,
-        maxSpeed: CONFIG.DEFAULT_MAX_SPEED, noMaxSpeed: true, // shipped behaviour: cap off
+        maxSpeed: CONFIG.DEFAULT_MAX_SPEED, noMaxSpeed: false, // owner default (screenshot 2026-12-29): capped at 100
         densityRadius: CONFIG.DEFAULT_DENSITY_RADIUS, densityStrength: CONFIG.DEFAULT_DENSITY_STRENGTH,
         simSpeed: 1, mapScale: 1, countMult: 1,
       },
@@ -445,7 +445,7 @@
       // no upper bound, so only validity is checked: a non-finite or < 1 value is garbage and falls back
       // to the shipped "no max" state with the default number.
       const capOk = Number.isFinite(+w.maxSpeed) && +w.maxSpeed >= 1;
-      const [maxSpeed, noMaxSpeed] = capOk ? [+w.maxSpeed, w.noMaxSpeed !== false] : [d.maxSpeed, true];
+      const [maxSpeed, noMaxSpeed] = capOk ? [+w.maxSpeed, w.noMaxSpeed !== false] : [d.maxSpeed, d.noMaxSpeed];
       // Density values are unbounded too; garbage (non-finite, radius < 1, strength < 0) takes the shipped default.
       // Old saves' maxDensity / noMaxDensity are simply not copied.
       const num = (k, min) => (w[k] !== null && w[k] !== '' && Number.isFinite(+w[k]) && +w[k] >= min ? +w[k] : d[k]);

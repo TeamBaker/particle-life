@@ -34,8 +34,8 @@ to share on your LAN). The server is a static file server for `public/` only. Po
     interaction radius and the matrix. See "Physics" below. A huge radius costs performance by design
     (more neighbour pairs per particle), not a bug; the effective radius tops out at a third of the world
     height (333 units) because the spatial grid needs at least 3 cells per axis.
-  - Max speed has a **no max** checkbox (shipped ticked = off) and, like the above, a plain number input
-    with no upper limit; non-numeric or below 1 falls back to "no max". Unticking enables the typed value (starts at 100).
+  - Max speed has a **no max** checkbox (default unticked = capped at 100) and, like the above, a plain number input
+    with no upper limit; non-numeric or below 1 falls back to the default (capped at 100). Unticking enables the typed value.
     Velocity magnitude is clamped to the cap (direction kept); nothing else changes.
   - Tap-to-edit (lab only): tapping a creature card in the CREATURES list loads it into the lab, REPLACING the lab's current particles, groups and matrix (no confirm; the old content is discarded). The shape is anchored at the lab centre, each group count = that creature's particle count for the group, and world settings are untouched. Edit normally afterwards; Add creature saves a new entry and leaves the tapped original alone. In Main, cards still drag to place. With a count multiplier other than 1 the lab rescales the loaded counts; keep it at 1 to edit the exact shape.
   - Sim speed: a slider from 1 to 100 = whole physics steps run per rendered frame. Dragging applies live
@@ -55,7 +55,7 @@ to share on your LAN). The server is a static file server for `public/` only. Po
   than a few pixels cancels the hold and the normal drag takes over. Defaults: matrix cell = the preset's
   value for that pair (user-added groups: cross 0, self -0.1); count = 300 (preset groups) / 200
   (user-added); color = the preset color / the color the group was created with; Radius 70, Friction 5,
-  Strength 150; Density radius 25, Density strength 0; Sim speed 1; Map scale 1; Particle count multiplier 1; Max speed = "no max" ticked (its value also returns to 100).
+  Strength 150; Density radius 25, Density strength 0; Sim speed 1; Map scale 1; Particle count multiplier 1; Max speed = capped at 100 ("no max" off).
   Name fields and the number boxes beside sliders are not hold targets. Works while paused. On a color swatch a quick click
   still opens the picker; a hold-reset does not.
 - **Sim**: pause/play (space), re-scatter positions, reset to the shipped preset (also clears saved state).
