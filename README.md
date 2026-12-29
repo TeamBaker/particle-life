@@ -62,14 +62,20 @@ physics constants are the World sliders.
   `matrix * (1 - |2r - 1 - 0.3| / 0.7)` out to r=1, then 0. Both joins are exactly 0, so the force is continuous.
 - `strength`: acceleration (world units/s^2) at |force| = 1. No other multiplier is applied.
 - `friction`: velocity damping rate (1/s), `v *= exp(-friction * dt)`.
-- Max density (`DENSITY_EDGE_BAND`, `DENSITY_PUSH`): the neighbour count is soft, so it changes
+- Max density (`DENSITY_EDGE_BAND`, `PUSH_MAX`, `PUSH_SOFTEN`): the neighbour count is soft, so it changes
   continuously (a neighbour counts 1 inside `(1-0.1)*radius` and fades linearly to 0 at the radius; it is
   never above the true integer count, so there is exactly no extra force at or below the cap). With
   `rho` the soft count (taken from the PREVIOUS step, so no extra grid pass; frame 1 has no push), every
-  neighbour `q` within the radius adds to particle `p` the force `DENSITY_PUSH * (rho - cap) / rho * c` along
-  `(p - q)/|p - q|`, with `c` the soft membership weight. Summed over ~`rho` neighbours that is ~`DENSITY_PUSH`
-  force units per excess neighbour (64, tuned headlessly: at cap 12 the steady-state p90 is ~13 and max ~16);
-  scaled by `strength` like any force. It is per pair because one push along the crowd's mean direction cancels at a clump's centre and leaves cores intact.
+  neighbour `q` within the radius adds to particle `p` the force
+  `PUSH_MAX * ex / (ex + PUSH_SOFTEN) / rho * c` along `(p - q)/|p - q|`, with `ex = rho - cap` and `c` the soft
+  membership weight. Summed over ~`rho` neighbours that is `PUSH_MAX * ex / (ex + PUSH_SOFTEN)`: ~linear
+  (slope `PUSH_MAX / PUSH_SOFTEN` = 96 force units per excess neighbour) near the cap, so tight knots dissolve, but
+  **saturating** at a ceiling of `PUSH_MAX` (480) force units however dense the clump gets (`PUSH_SOFTEN` = 5 is the
+  excess at which it is half of that). The pressure is bounded like a real fluid's: an unbounded push pressure-bombed
+  big, strongly self-attracting blobs apart and they re-compacted in an undamped boom-reform pulse. Scaled by
+  `strength` like any force. Tuned headlessly: at cap 12 the factory steady state is mean ~11, p90 ~13, max ~16;
+  one group at self 0.9 x 1000 particles with cap 40 settles at mean rho ~29 with peak |v| ~1360 vs ~3080 cap off.
+  It is per pair because one push along the crowd's mean direction cancels at a clump's centre and leaves cores intact.
 - Max speed: after the velocity update, `|v|` above the cap is rescaled to the cap.
 - Timestep: one step per frame with `dt` = real frame time clamped to `[MIN_DT, MAX_DT]` = `[1/240, 1/30]` s,
   so a backgrounded tab cannot cause an explosive step.

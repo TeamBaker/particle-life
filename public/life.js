@@ -56,10 +56,17 @@
     // particle crossing the radius edge nudges the count by a fraction instead of popping by 1.
     // The count never exceeds the true integer count, so no push occurs at or below the cap.
     DENSITY_EDGE_BAND: 0.1,
-    // Pairwise excess repulsion: when a particle's (previous-step) soft count rho exceeds the cap, EACH neighbour
-    // pushes it away along (p - q) with magnitude DENSITY_PUSH * (rho - cap) / rho * membership. Summed over
-    // ~rho neighbours that is ~DENSITY_PUSH per excess neighbour. Force units (scaled by `strength` like every force).
-    DENSITY_PUSH: 64,
+    // Pairwise excess repulsion with SATURATING pressure: when a particle's (previous-step) soft count rho exceeds
+    // the cap, EACH neighbour pushes it away along (p - q) with magnitude
+    //   PUSH_MAX * excess / (excess + PUSH_SOFTEN) / rho * membership,   excess = rho - cap.
+    // Summed over ~rho neighbours the per-particle push is ~PUSH_MAX * excess / (excess + PUSH_SOFTEN): linear
+    // (slope PUSH_MAX / PUSH_SOFTEN) for small excess, so tight knots still dissolve, but it approaches a bounded
+    // ceiling PUSH_MAX instead of growing forever. WHY: an unbounded push bombs a big, strongly self-attracting blob
+    // apart, inertia overshoots, attraction re-compacts it, repeat (an undamped boom-reform pulse). Like a real
+    // fluid, the pressure must stay bounded. Smooth: 0 at excess 0, no kinks. Force units (scaled by `strength`).
+    // PUSH_SOFTEN = the excess at which the push is half of PUSH_MAX.
+    PUSH_MAX: 480,
+    PUSH_SOFTEN: 5,
 
     // Hold-to-reset gesture: press this long without moving more than HOLD_MOVE_PX to reset a value.
     HOLD_MS: 600,
@@ -433,7 +440,7 @@
       const wd = state.world;
       const dCap = wd.noMaxDensity === false && Number.isFinite(+wd.maxDensity) ? +wd.maxDensity : Infinity;
       const vCap = wd.noMaxSpeed === false && Number.isFinite(+wd.maxSpeed) ? +wd.maxSpeed : Infinity;
-      const densOn = dCap !== Infinity, edgeD = cfg.DENSITY_EDGE_BAND * rmax, pushK = cfg.DENSITY_PUSH;
+      const densOn = dCap !== Infinity, edgeD = cfg.DENSITY_EDGE_BAND * rmax, pushMax = cfg.PUSH_MAX, pushSoft = cfg.PUSH_SOFTEN;
 
       // Flatten each frame so matrix edits land on the very next step.
       const M = new Float64Array(G * G);
@@ -461,7 +468,8 @@
             let fx = 0, fy = 0, rho = 0; // rho = soft neighbour count this step
             // Per-pair excess push strength from last step's rho (0 at or below the cap -> exactly no force).
             const rp = densOn ? rhoPrev[i] : 0;
-            const pk = rp > dCap ? pushK * (rp - dCap) / rp : 0;
+            const ex = rp - dCap;
+            const pk = ex > 0 ? pushMax * ex / (ex + pushSoft) / rp : 0;
             for (let k = 0; k < nc; k++) {
               const cell = scratch[k], ox = shiftX[k], oy = shiftY[k];
               for (let q = cellStart[cell], qe = cellStart[cell + 1]; q < qe; q++) {
