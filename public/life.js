@@ -51,6 +51,8 @@
 
     // Density force: every pair closer than densityRadius pushes apart with densityStrength * (1 - d/densityRadius).
     // Strength 0 = off, so the shipped physics is unchanged. Radius is independent of the interaction radius.
+    // Stacking: each pair's push is further multiplied by 1 + (count_p + count_q)/2, where count is the particle's soft
+    // neighbour count inside the radius (see Sim.step).
     DEFAULT_DENSITY_RADIUS: 25,
     DEFAULT_DENSITY_STRENGTH: 0,
 
@@ -347,6 +349,11 @@
       this.sx = new Float64Array(cap);
       this.sy = new Float64Array(cap);
       this.st = new Uint8Array(cap);
+      this.sc = new Float64Array(cap); // cell-ordered copy of dens for the inner loop
+      // Soft neighbour count within the density radius, measured by the PREVIOUS step (counts are only known after
+      // the pair loop; one frame of lag is invisible for this slow effect and avoids a second grid pass).
+      // 0 = unknown / density off -> base strength, no stacking.
+      this.dens = new Float32Array(cap);
       this.n = 0;
       this.grid = new Grid();
     }
@@ -357,6 +364,7 @@
       this.y[i] = this.rng() * this.cfg.WORLD_H;
       this.vx[i] = 0; this.vy[i] = 0;
       this.type[i] = t;
+      this.dens[i] = 0;
     }
 
     /** Makes per-group particle counts equal the model's, in place. Safe to call every frame. */
@@ -383,6 +391,7 @@
       this.x[i] = this.x[l]; this.y[i] = this.y[l];
       this.vx[i] = this.vx[l]; this.vy[i] = this.vy[l];
       this.type[i] = this.type[l];
+      this.dens[i] = this.dens[l];
     }
 
     /** Drops all particles of group idx and shifts higher type ids down, mirroring model removeGroup. */
@@ -400,6 +409,7 @@
         this.x[i] = this.rng() * this.cfg.WORLD_W;
         this.y[i] = this.rng() * this.cfg.WORLD_H;
         this.vx[i] = 0; this.vy[i] = 0;
+        this.dens[i] = 0; // positions are new, so the old counts are meaningless
       }
     }
 
@@ -432,11 +442,12 @@
       const M = new Float64Array(G * G);
       for (let a = 0; a < G; a++) for (let b = 0; b < G; b++) M[a * G + b] = clamp(+state.matrix[a][b] || 0, -1, 1);
 
-      const { x, y, vx, vy, type, grid, sx, sy, st } = this;
+      const { x, y, vx, vy, type, grid, sx, sy, st, sc, dens } = this;
+      if (!densOn) dens.fill(0, 0, n); // off -> clear, so re-enabling later starts from a clean "unknown" 
       grid.build(x, y, n, qr, W, H);
       const { cols, rows, cellStart, order } = grid;
       const scratch = grid._scratch;
-      for (let p = 0; p < n; p++) { const i = order[p]; sx[p] = x[i]; sy[p] = y[i]; st[p] = type[i]; }
+      for (let p = 0; p < n; p++) { const i = order[p]; sx[p] = x[i]; sy[p] = y[i]; st[p] = type[i]; sc[p] = dens[i]; }
 
       for (let cy = 0; cy < rows; cy++) {
         for (let cx = 0; cx < cols; cx++) {
@@ -448,7 +459,8 @@
           for (let p = s0; p < e0; p++) {
             const xi = sx[p], yi = sy[p], row = st[p] * G;
             const i = order[p];
-            let fx = 0, fy = 0;
+            let fx = 0, fy = 0, cnt = 0;
+            const ci = sc[p];
             for (let k = 0; k < nc; k++) {
               const cell = scratch[k], ox = shiftX[k], oy = shiftY[k];
               for (let q = cellStart[cell], qe = cellStart[cell + 1]; q < qe; q++) {
@@ -463,9 +475,21 @@
                   const s = d < coreD ? kCore - invd : M[row + st[q]] * (invd - kLobe * Math.abs(1 - midD * invd));
                   fx += dx * s; fy += dy * s;
                 }
-                // Linear falloff, exactly 0 at the edge. Push is along (p - q) = -dx; magnitude dStr*(1 - d/rd),
-                // folded into dx units: dx * invd * dStr * (1 - d/rd) = dx * dStr * (invd - 1/rd).
-                if (d2 < rd2) { const w = dStr * (invd - invRd); fx -= dx * w; fy -= dy * w; }
+                // Linear falloff, exactly 0 at the edge. Push is along (p - q) = -dx; magnitude
+                // dStr*(1 - d/rd)*(1 + (cnt_p + cnt_q)/2), folded into dx units: dx * dStr * (invd - 1/rd) * stack.
+                // Stacking: crowded neighbourhoods push harder per pair. Averaging the two counts makes the factor
+                // identical from p's and q's side, so the pair stays equal-and-opposite (no momentum drift); one
+                // side's count alone would not. cnt is the soft count from the previous step (continuous: the same
+                // count weight below, so a particle crossing the edge adds 0 and nothing pops). The count uses its OWN
+                // weight, min(1, 2(1 - d/rd)): the force falloff already handles distance once, and a settled blob
+                // pushes neighbours out near the edge where (1 - d/rd) ~ 0, so reusing it made the count collapse
+                // (~0.07 vs 2-4 real neighbours) and stacking vanish at equilibrium. Full weight over the inner half,
+                // linear fade over the outer half: continuous, still 0 at the edge.
+                if (d2 < rd2) {
+                  const w = dStr * (invd - invRd) * (1 + 0.5 * (ci + sc[q]));
+                  fx -= dx * w; fy -= dy * w;
+                  { const cw = 2 * (1 - d * invRd); cnt += cw < 1 ? cw : 1; }
+                }
               }
             }
             let nvx = vx[i] * damp + fx * strength * dt, nvy = vy[i] * damp + fy * strength * dt;
@@ -474,6 +498,7 @@
               if (v2 > vCap * vCap) { const k = vCap / Math.sqrt(v2); nvx *= k; nvy *= k; } // rescale, keep direction
             }
             vx[i] = nvx; vy[i] = nvy;
+            if (densOn) dens[i] = cnt; // sc[] was snapshotted above, so neighbours this frame still see last frame's value
           }
         }
       }

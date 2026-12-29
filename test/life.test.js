@@ -281,6 +281,101 @@ test('max speed clamps velocity magnitude, and is a no-op with "no max"', () => 
 });
 
 // ---- density force ---------------------------------------------------------
+// Two particles d apart with chosen previous-step soft counts; returns [dvx0, dvx1] from the density force alone.
+function densPair(d, c0, c1, S) {
+  const run = (str) => {
+    const sim = new L.Sim(CONFIG, rng(1));
+    sim.n = 2; sim.x[0] = 500; sim.y[0] = 500; sim.x[1] = 500 + d; sim.y[1] = 500;
+    sim.dens[0] = c0; sim.dens[1] = c1;
+    sim.step(1 / 60, twoWorld({ radius: 100, densityRadius: 60, densityStrength: str }));
+    return [sim.vx[0], sim.vx[1]];
+  };
+  const a = run(S), b = run(0);
+  return [a[0] - b[0], a[1] - b[1]];
+}
+
+test('density stacking: pair force scales like 1 + (c0 + c1)/2 for the same geometry', () => {
+  const base = densPair(20, 0, 0, 3)[0];
+  assert.ok(base < 0);
+  for (const [c0, c1] of [[4, 4], [2, 6], [10, 0], [0.5, 1.5]]) {
+    const got = densPair(20, c0, c1, 3)[0];
+    assert.ok(Math.abs(got / base - (1 + (c0 + c1) / 2)) < 1e-3, `${c0},${c1}: ${got / base}`);
+  }
+});
+
+test('density stacking: equal and opposite when the two particles have different counts', () => {
+  for (const [c0, c1] of [[0, 9], [7, 1], [3, 3]]) {
+    const [a, b] = densPair(25, c0, c1, 3);
+    assert.ok(Math.abs(a + b) < 1e-4 * Math.abs(a), `${c0},${c1}: ${a} vs ${b}`);
+  }
+});
+
+test('density stacking: still exactly 0 at the edge even with huge counts; rises smoothly as a neighbour enters', () => {
+  assert.equal(densPair(60, 50, 50, 3)[0], 0);
+  let prev = 0;
+  for (let d = 60; d > 40; d -= 0.5) { // neighbour walking in from the edge
+    const f = Math.abs(densPair(d, 5, 5, 3)[0]);
+    assert.ok(f >= prev - 1e-9 && f - prev < 0.2 * 5 * 3 * 500 / 60 * 0.5 / 60 * 7, 'monotone, no jump at d=' + d);
+    prev = f;
+  }
+});
+
+test('density stacking: the soft count is measured from the pair loop, continuous at the edge, and cleared when off', () => {
+  const measure = (d, S) => {
+    const sim = new L.Sim(CONFIG, rng(1));
+    sim.n = 2; sim.x[0] = 500; sim.y[0] = 500; sim.x[1] = 500 + d; sim.y[1] = 500;
+    sim.dens[0] = sim.dens[1] = 9;
+    sim.step(1 / 60, twoWorld({ radius: 20, densityRadius: 60, densityStrength: S }));
+    return sim.dens[0];
+  };
+  assert.equal(measure(15, 3), 1, 'inner half counts fully');
+  assert.ok(Math.abs(measure(45, 3) - 0.5) < 1e-6, 'outer half fades linearly: d=0.75R -> 0.5');
+  assert.equal(measure(60, 3), 0, 'weight 0 at the edge');
+  assert.ok(measure(59.9, 3) < 0.01, 'no pop as it crosses');
+  assert.equal(measure(15, 0), 0, 'strength 0 clears stale counts');
+});
+
+test('density stacking: a neighbour at mid-radius still gives a multiplier well above 1 (soft count not collapsed)', () => {
+  // Regression: weighting the count by (1 - d/R) gave 0.5 here and ~0.07 for a settled blob's edge neighbours.
+  const measure = (d) => {
+    const sim = new L.Sim(CONFIG, rng(1));
+    sim.n = 2; sim.x[0] = 500; sim.y[0] = 500; sim.x[1] = 500 + d; sim.y[1] = 500;
+    sim.step(1 / 60, twoWorld({ radius: 20, densityRadius: 60, densityStrength: 3 }));
+    return sim.dens[0];
+  };
+  assert.equal(measure(30), 1);
+  const mult = 1 + 0.5 * (measure(30) + measure(30)); // what the next step applies to this pair
+  assert.ok(mult >= 1.9, 'multiplier ' + mult);
+  assert.ok(measure(40) >= 0.6, 'two-thirds out still counts substantially');
+});
+
+test('density strength 0: physics is independent of stale counts (identical to the unstacked sim)', () => {
+  const run = (stale) => {
+    const sim = new L.Sim(CONFIG, rng(4));
+    const st = L.defaultState(); st.groups[0].count = 200; st.world.densityStrength = 0;
+    sim.sync(st.groups);
+    if (stale) sim.dens.fill(7);
+    for (let i = 0; i < 30; i++) sim.step(1 / 60, st);
+    return Array.from(sim.x.slice(0, sim.n)).concat(Array.from(sim.vx.slice(0, sim.n)));
+  };
+  assert.deepEqual(run(true), run(false));
+});
+
+test('density counts stay consistent through spawn, swap-remove, group removal and scatter', () => {
+  const sim = new L.Sim(CONFIG, rng(2));
+  const st = L.defaultState(); st.world.densityRadius = 40; st.world.densityStrength = 5;
+  sim.sync(st.groups);
+  for (let i = 0; i < 5; i++) sim.step(1 / 60, st);
+  assert.ok(sim.dens.slice(0, sim.n).some((v) => v > 0));
+  sim.scatter();
+  assert.ok(sim.dens.slice(0, sim.n).every((v) => v === 0));
+  for (let i = 0; i < 3; i++) sim.step(1 / 60, st);
+  st.groups[0].count += 10; sim.sync(st.groups);
+  assert.equal(sim.dens[sim.n - 1], 0, 'newly spawned particle starts unknown');
+  const last = sim.dens[sim.n - 1]; sim.dens[sim.n - 1] = 3.25; sim._swapRemove(0);
+  assert.equal(sim.dens[0], 3.25, 'swap-remove moves the count with the particle'); void last;
+});
+
 // Particle 0 at (500,500), particle 1 at +d in x. Returns particle 0's velocity change from the density force alone
 // (the matrix force is cancelled by differencing against a run with strength 0). friction 0 so v = a*dt.
 function densPush(d, world, interaction) {
@@ -404,7 +499,10 @@ test('stress: strong self-attracting blob with a strong density force settles (n
     assert.ok(!nan && Number.isFinite(peak), 'no NaN');
     return { peak, spread, peaks };
   };
-  const off = run(0), on = run(200);
+  // The count now has real headcount (~3 in a settled blob, so stacking multiplies strength by ~4), so the settling
+  // range is lower than before: headless table (seeds 3,7) settles for 5-20, jitters at 30 (late |v| ~300), stiff at
+  // >= 50. 10 sits mid-range, well clear of the cliff, so the test is meaningful but not flaky.
+  const off = run(0), on = run(10);
   assert.ok(on.peak < 2 * off.peak, `peak |v| not worse than density off: ${on.peak} vs ${off.peak}`);
   const lateSpread = on.spread.slice(-5), lateV = on.peaks.slice(-5);
   const mean = lateSpread.reduce((a, b) => a + b) / 5;

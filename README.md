@@ -65,8 +65,20 @@ physics constants are the World sliders.
 - `strength`: acceleration (world units/s^2) at |force| = 1. No other multiplier is applied.
 - `friction`: velocity damping rate (1/s), `v *= exp(-friction * dt)`.
 - Density force (`densityRadius` R, `densityStrength` S in the World settings): each pair at distance `d < R`
-  pushes the two particles apart along `(p - q)` with magnitude `S * (1 - d / R)`: linear falloff, exactly 0 at
-  the edge, no jump. Scaled by `strength` like any force, independent of the interaction radius and matrix, and
+  pushes the two particles apart along `(p - q)` with magnitude `S * (1 - d / R) * (1 + (c_p + c_q) / 2)`: linear
+  falloff, exactly 0 at the edge, no jump. `c` is each particle's soft neighbour count inside R: a neighbour
+  counts `min(1, 2 * (1 - d / R))`, i.e. fully across the inner half of the radius, fading linearly to 0 over the
+  outer half (continuous, no cliff). The count deliberately does not reuse the force's `(1 - d / R)` shape:
+  that already weights distance once, and a settled blob holds neighbours near the radius edge, where that
+  weight is ~0 and stacking would switch itself off exactly at equilibrium. The `(1 + c)` factor is the
+  stacking: the more things share your neighbourhood, the harder every pair pushes. Averaging the two counts makes the
+  factor the same from either side, so the pair stays equal and opposite (no momentum drift); one side's count
+  alone would not. Counts come from the previous step (one frame stale, no extra grid pass); new or just
+  scattered particles and strength 0 count as 0 (base strength). Stacking amplifies the effective strength
+  (a settled blob has c ~ 3, so ~4x), and big values go stiff (explicit integration): with R = 40 and one group
+  of 1000 at self-attraction 0.9, strengths ~5-20 form a blob that settles, ~30 jitters and >= ~50 is stiff;
+  that is the crowded 5-group mix; alone, a single blob settles at 2-10 and its count falls as strength rises (the
+  push itself spreads neighbours toward the edge: mean count ~2.5 at S=2, ~0.8 at S=5, ~0.5 at S=10). Scaled by `strength` like any force, independent of the interaction radius and matrix, and
   added to (not instead of) the universal short-range repulsion. R may exceed the interaction radius: the
   neighbour query then uses the larger of the two (so the grid cost grows with R, by design). S = 0 skips it
   entirely. The force is bounded per pair, so a big, strongly self-attracting blob thins out and settles
