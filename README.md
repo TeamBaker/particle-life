@@ -19,7 +19,7 @@ to share on your LAN). The server is a static file server for `public/` only. Po
 - **Matrix**: row = the group being affected, column = the group exerting the force. +1 pull
   (green), -1 push (red), 0 neutral. It is asymmetric: (A,B) and (B,A) are independent, and that
   asymmetry is what makes chasing. Click/drag a cell to set it, shift-drag to fine-scrub, arrow keys
-  to nudge (shift = 0.1 steps), double-click to zero. Values within +-0.04 of zero snap to 0 when dragging.
+  to nudge (0.05 steps, shift = 0.1), double-click to zero. All matrix values snap to multiples of 0.05.
 - **Groups**: rename, recolor, set count (0-1000), or remove (deletes the particles and its matrix
   row/column; destructive, undo by resetting). **Add group** appends a group with 200 particles,
   all cross cells 0 and a mildly negative self cell (-0.1).

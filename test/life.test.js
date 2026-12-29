@@ -242,3 +242,22 @@ test('particles interact across the world seam (torus)', () => {
   sim.step(1 / 60, state);
   assert.ok(sim.vx[0] < 0, 'A is pulled left, through the left edge, toward B');
 });
+
+test('matrix values always land on the 0.05 grid', () => {
+  for (let i = -1200; i <= 1200; i++) {
+    const v = i / 1000 + 1e-4;
+    const q = L.quantizeCell(v);
+    assert.ok(q >= -1 && q <= 1);
+    assert.equal(q, Math.round(q * 20) / 20, `${v} -> ${q} off grid`);
+    assert.ok(!Object.is(q, -0));
+  }
+  assert.equal(L.quantizeCell(-0.34), -0.35);
+  assert.equal(L.quantizeCell(0.02), 0);
+  assert.equal(L.quantizeCell(0.03), 0.05);
+  assert.equal(L.quantizeCell(5), 1);
+  assert.equal(L.quantizeCell(NaN), 0);
+  // loaded (possibly old, off-grid) saves are snapped too; the preset is already on-grid
+  assert.deepEqual(L.sanitizeState({ groups: [{}], matrix: [[0.37]] }).matrix, [[0.35]]);
+  const d = L.defaultState();
+  assert.deepEqual(d.matrix.map((r) => r.map(L.quantizeCell)), d.matrix);
+});

@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, sanitizeState } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, sanitizeState, quantizeCell } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -122,9 +122,7 @@
     cell.innerHTML = '<div class="fill"></div><div class="val"></div>';
 
     const set = (v) => {
-      v = Math.round(clamp(v, -1, 1) * 100) / 100;
-      if (Math.abs(v) < 0.04) v = 0; // dead-zone so an exact neutral is easy to hit
-      if (v === 0) v = 0; // normalise -0
+      v = quantizeCell(v); // 0.05 grid; also makes exact neutral easy to hit
       state.matrix[a][b] = v;
       paintCell(cell, v);
       save();
@@ -152,7 +150,7 @@
     });
     cell.addEventListener('dblclick', () => set(0));
     cell.addEventListener('keydown', (e) => {
-      const step = e.shiftKey ? 0.1 : 0.01;
+      const step = e.shiftKey ? 0.1 : 0.05;
       const cur = state.matrix[a][b];
       let v = null;
       if (e.key === 'ArrowRight' || e.key === 'ArrowUp') v = cur + step;
@@ -160,9 +158,7 @@
       else if (e.key === '0' || e.key === 'Delete') v = 0;
       if (v === null) return;
       e.preventDefault();
-      // keyboard bypasses the dead-zone so small values stay reachable
-      v = Math.round(clamp(v, -1, 1) * 100) / 100 || 0;
-      state.matrix[a][b] = v; paintCell(cell, v); save();
+      set(v);
     });
     paintCell(cell, state.matrix[a][b]);
     return cell;

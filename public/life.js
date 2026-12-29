@@ -70,6 +70,11 @@
   // ---------------------------------------------------------------------------
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
+  /** Snap a matrix value to the 0.05 grid on [-1,1]. Every edit path (and load) goes through this
+   *  so stored values are always on the grid. Rounds via *20 / 20 (not *0.05) to avoid float
+   *  noise like 0.35000000000000003, and normalises -0. */
+  const quantizeCell = (v) => Math.round(clamp(+v || 0, -1, 1) * 20) / 20 + 0;
+
   function defaultState() {
     // Tuned headlessly (see test/life.test.js "default preset"): a cyclic chase
     // ring E>M>T>D>S>E with self-cohesion; cohesive groups become cells while the
@@ -149,7 +154,7 @@
       }));
       const matrix = raw.matrix.map((row) => {
         if (!Array.isArray(row) || row.length !== n) throw new Error('matrix not square');
-        return row.map((v) => (Number.isFinite(+v) ? clamp(+v, -1, 1) : 0));
+        return row.map((v) => (Number.isFinite(+v) ? quantizeCell(v) : 0));
       });
       const L = CONFIG.WORLD_LIMITS, d = defaultState().world, w = raw.world || {};
       const pick = (k) => (Number.isFinite(+w[k]) ? clamp(+w[k], L[k].min, L[k].max) : d[k]);
@@ -396,5 +401,5 @@
     }
   }
 
-  return { CONFIG, force, defaultState, addGroup, removeGroup, sanitizeState, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, force, defaultState, quantizeCell, addGroup, removeGroup, sanitizeState, randomColor, hslToHex, Grid, Sim };
 });
