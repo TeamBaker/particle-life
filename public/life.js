@@ -43,6 +43,8 @@
       friction: { min: 0, max: 20, step: 0.1 },
       strength: { min: 0, max: 2000, step: 10 },
       simSpeed: { min: 1, max: 500, step: 1 }, // sim steps per frame multiplier; range slider in the UI, applies live while dragging
+      mapScale: { min: 0.25, max: 4, step: 0.05 }, // LAB only: lab world = WORLD_W*S x WORLD_H*S (the Main world stays fixed)
+      countMult: { min: 0.01, max: 100, step: 0.01 }, // LAB only: every group's particle count = max(1, round(base*M)); no ceiling on the result
       // maxSpeed / densityRadius / densityStrength are deliberately NOT here: they are plain typed numbers with no
       // ceiling (see sanitizeState), so a user can set any value they like.
     },
@@ -126,7 +128,7 @@
         radius: 70, friction: 5, strength: 150,
         maxSpeed: CONFIG.DEFAULT_MAX_SPEED, noMaxSpeed: true, // shipped behaviour: cap off
         densityRadius: CONFIG.DEFAULT_DENSITY_RADIUS, densityStrength: CONFIG.DEFAULT_DENSITY_STRENGTH,
-        simSpeed: 1,
+        simSpeed: 1, mapScale: 1, countMult: 1,
       },
       // materials own the attraction stats; objects just point at one (mat) and may scale / override reach.
       materials: [], // [{color, strengths: [one per group, -1..1 on the 0.05 grid; + attracts], strengthMult, reach}]
@@ -182,11 +184,27 @@
     return true;
   }
 
+  /** Lab world size for a state: the fixed world times world.mapScale (1 when missing/invalid). The Main world never uses this. */
+  function labSize(state) {
+    const s = state && state.world ? +state.world.mapScale : 1, L = CONFIG.WORLD_LIMITS.mapScale;
+    const k = Number.isFinite(s) && s >= L.min && s <= L.max ? s : 1;
+    return { w: CONFIG.WORLD_W * k, h: CONFIG.WORLD_H * k, scale: k };
+  }
+
+  /** Particles a group wants: its slider base (clamped to MAX_COUNT as before) times the lab multiplier M, rounded,
+   *  at least 1. A base of 0 stays 0, and M = 1 (or missing/invalid) is the plain base. M's result is NOT capped. */
+  function scaledCount(count, mult, maxCount) {
+    const base = Math.round(clamp(+count || 0, 0, maxCount === undefined ? CONFIG.MAX_COUNT : maxCount));
+    const m = mult === undefined || mult === null || mult === '' ? 1 : +mult;
+    if (m === 1 || !Number.isFinite(m) || m <= 0 || base === 0) return base;
+    return Math.max(1, Math.round(base * m));
+  }
+
   /** Appends a static object at a staggered free spot (never exactly stacked on another) with one 0 strength per group.
    *  Returns the new index. */
   function addObject(state, rng) {
     if (!state.objects) state.objects = [];
-    const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H, R = CONFIG.DEFAULT_OBJECT_RADIUS;
+    const { w: W, h: H } = labSize(state), R = CONFIG.DEFAULT_OBJECT_RADIUS;
     const objs = state.objects;
     const free = (x, y) => objs.every((o) => Math.hypot(o.x - x, o.y - y) >= o.radius + R + 10);
     let px = W / 2, py = H / 2;
@@ -247,7 +265,7 @@
    *  Offsets are torus min-image deltas from particle 0. Groups/matrix are deep copies at this moment. */
   function snapshotCreature(state, sim, name) {
     if (!sim || sim.n === 0 || state.groups.length === 0) return null;
-    const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H, cells = [];
+    const W = sim.cfg.WORLD_W, H = sim.cfg.WORLD_H, cells = [];
     for (let i = 0; i < sim.n; i++) {
       if (sim.type[i] >= state.groups.length) continue;
       cells.push({ dx: wrapDelta(sim.x[i] - sim.x[0], W), dy: wrapDelta(sim.y[i] - sim.y[0], H), t: sim.type[i] });
@@ -399,6 +417,9 @@
       });
       const L = CONFIG.WORLD_LIMITS, d = defaultState().world, w = raw.world || {};
       const pick = (k) => (Number.isFinite(+w[k]) ? clamp(+w[k], L[k].min, L[k].max) : d[k]);
+      // Lab map scale / count multiplier: anything invalid OR out of range takes the default (no clamping).
+      const pickIn = (k) => (w[k] !== null && w[k] !== '' && typeof w[k] !== 'boolean' && Number.isFinite(+w[k]) && +w[k] >= L[k].min && +w[k] <= L[k].max ? +w[k] : d[k]);
+      const mapScale = pickIn('mapScale'), LW = CONFIG.WORLD_W * mapScale, LH = CONFIG.WORLD_H * mapScale; // objects live in the lab world
       // Max speed is off unless the save explicitly says otherwise (old saves have no such field). It has
       // no upper bound, so only validity is checked: a non-finite or < 1 value is garbage and falls back
       // to the shipped "no max" state with the default number.
@@ -435,8 +456,8 @@
         }
       }
       const objects = rawObjs.map((o, i) => ({
-        x: Number.isFinite(+o.x) && o.x !== null ? clamp(+o.x, 0, CONFIG.WORLD_W) : CONFIG.WORLD_W / 2,
-        y: Number.isFinite(+o.y) && o.y !== null ? clamp(+o.y, 0, CONFIG.WORLD_H) : CONFIG.WORLD_H / 2,
+        x: Number.isFinite(+o.x) && o.x !== null ? clamp(+o.x, 0, LW) : LW / 2,
+        y: Number.isFinite(+o.y) && o.y !== null ? clamp(+o.y, 0, LH) : LH / 2,
         radius: Number.isFinite(+o.radius) && o.radius !== null ? Math.max(1, +o.radius) : CONFIG.DEFAULT_OBJECT_RADIUS,
         mat: objMat[i],
         strengthMult: multOk(o.strengthMult, 1),
@@ -451,7 +472,7 @@
         world: {
           radius: pick('radius'), friction: pick('friction'), strength: pick('strength'),
           maxSpeed, noMaxSpeed, densityRadius: num('densityRadius', 1), densityStrength: num('densityStrength', 0),
-          simSpeed: pick('simSpeed'),
+          simSpeed: pick('simSpeed'), mapScale, countMult: pickIn('countMult'),
         },
       };
     } catch (e) {
@@ -618,7 +639,35 @@
       return O;
     }
 
+    /** Grows every per-particle buffer (doubling) so at least `need` particles fit. Never shrinks. Only the lab
+     *  needs this: the count multiplier can ask for far more than MAX_COUNT*MAX_GROUPS particles. */
+    _ensureCap(need) {
+      const old = this.x.length;
+      if (need <= old) return;
+      const cap = Math.max(need, old * 2);
+      const grow = (a, T) => { const b = new T(cap); b.set(a); return b; };
+      this.x = grow(this.x, Float32Array); this.y = grow(this.y, Float32Array);
+      this.vx = grow(this.vx, Float32Array); this.vy = grow(this.vy, Float32Array);
+      this.type = grow(this.type, Uint8Array); this.dens = grow(this.dens, Float32Array);
+      this.inst = grow(this.inst, Uint16Array);
+      this.sx = new Float64Array(cap); this.sy = new Float64Array(cap); this.st = new Uint8Array(cap);
+      this.sc = new Float64Array(cap); this.si = new Uint16Array(cap); // cell-ordered scratch: rewritten every step
+    }
+
+    /** Resizes this Sim's own torus (cfg is copied first so the shared CONFIG is never touched) and wraps
+     *  every particle back inside it. */
+    setWorldSize(w, h) {
+      if (this.cfg === CONFIG) this.cfg = Object.assign({}, CONFIG);
+      this.cfg.WORLD_W = w; this.cfg.WORLD_H = h;
+      for (let i = 0; i < this.n; i++) {
+        let px = this.x[i] % w, py = this.y[i] % h;
+        if (px < 0) px += w; if (py < 0) py += h;
+        this.x[i] = px; this.y[i] = py;
+      }
+    }
+
     _spawn(t) {
+      if (this.n >= this.x.length) this._ensureCap(this.n + 1);
       const i = this.n++;
       this.x[i] = this.rng() * this.cfg.WORLD_W;
       this.y[i] = this.rng() * this.cfg.WORLD_H;
@@ -628,7 +677,7 @@
     }
 
     /** Makes per-group particle counts equal the model's, in place. Safe to call every frame. */
-    sync(groups) {
+    sync(groups, mult) {
       const G = groups.length;
       const counts = new Int32Array(G);
       let stray = false;
@@ -637,7 +686,7 @@
         for (let i = this.n - 1; i >= 0; i--) if (this.type[i] >= G) this._swapRemove(i);
       }
       for (let g = 0; g < G; g++) {
-        const want = Math.round(clamp(+groups[g].count || 0, 0, this.cfg.MAX_COUNT));
+        const want = scaledCount(groups[g].count, mult, this.cfg.MAX_COUNT);
         let have = counts[g];
         while (have < want) { this._spawn(g); have++; }
         for (let i = this.n - 1; i >= 0 && have > want; i--) {
@@ -920,5 +969,5 @@
   /** Whole sim steps to run per rendered frame for a Sim speed value (always >= 1). */
   function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
 
-  return { CONFIG, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, labSize, scaledCount, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
 });

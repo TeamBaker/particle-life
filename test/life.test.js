@@ -552,3 +552,64 @@ test('simSpeed: stepsPerFrame follows the slider limit (1..500) in both directio
   assert.equal(L.stepsPerFrame(-10), 1);
   assert.equal(L.stepsPerFrame('abc'), 1);
 });
+
+// ---- lab map scale + particle count multiplier ----
+test('scaledCount: round, min 1, M=1 identity, no ceiling', () => {
+  const { scaledCount, CONFIG } = require('../public/life.js');
+  assert.equal(scaledCount(300, 1), 300);
+  assert.equal(scaledCount(300, undefined), 300);
+  assert.equal(scaledCount(300, 0.5), 150);
+  assert.equal(scaledCount(300, 2), 600);
+  assert.equal(scaledCount(300, 0.01), 3);
+  assert.equal(scaledCount(200, 0.01), 2);
+  assert.equal(scaledCount(10, 0.01), 1); // min 1
+  assert.equal(scaledCount(300, 100), 30000); // above MAX_COUNT * MAX_GROUPS-free: no clamp on the product
+  assert.equal(scaledCount(1000, 100), 100000);
+  assert.ok(CONFIG.MAX_COUNT < 30000);
+});
+
+test('sim.sync applies the multiplier, base counts untouched, back to M=1 is exact', () => {
+  const { Sim, CONFIG, defaultState } = require('../public/life.js');
+  const st = defaultState(), sim = new Sim(CONFIG, () => 0.5);
+  st.groups.forEach((g) => { g.count = 300; });
+  const G = st.groups.length;
+  sim.sync(st.groups, 1); assert.equal(sim.n, 300 * G);
+  sim.sync(st.groups, 0.5); assert.equal(sim.n, 150 * G);
+  sim.sync(st.groups, 100); assert.equal(sim.n, 30000 * G);
+  sim.sync(st.groups, 0.01); assert.equal(sim.n, 3 * G);
+  sim.sync(st.groups, 1); assert.equal(sim.n, 300 * G);
+  assert.ok(st.groups.every((g) => g.count === 300));
+});
+
+test('sanitize: mapScale / countMult out-of-range and garbage fall back to 1, valid kept, round-trip', () => {
+  const { sanitizeState, defaultState } = require('../public/life.js');
+  const mk = (w) => { const s = defaultState(); s.world = Object.assign({}, s.world, w); return sanitizeState(JSON.parse(JSON.stringify(s))); };
+  for (const bad of [0, -1, 0.2, 4.5, 'abc', null, '', NaN, true, 1e9, 101]) assert.equal(mk({ mapScale: bad }).world.mapScale, 1, 'mapScale ' + bad);
+  for (const bad of [0, -1, 100.5, 101, 'abc', null, '', NaN, true, 1e9, 0.001]) assert.equal(mk({ countMult: bad }).world.countMult, 1, 'countMult ' + bad);
+  assert.equal(mk({ mapScale: 4, countMult: 100 }).world.mapScale, 4);
+  assert.equal(mk({ mapScale: 0.25, countMult: 0.01 }).world.countMult, 0.01);
+  const ok = mk({ mapScale: 2.5, countMult: 7.25 }).world;
+  assert.equal(ok.mapScale, 2.5); assert.equal(ok.countMult, 7.25);
+  const old = defaultState(); delete old.world.mapScale; delete old.world.countMult;
+  assert.equal(sanitizeState(JSON.parse(JSON.stringify(old))).world.mapScale, 1);
+});
+
+test('scaled lab torus wraps at W*S; main sim and CONFIG stay 1600x1000', () => {
+  const { Sim, CONFIG, defaultState } = require('../public/life.js');
+  const st = defaultState(); st.groups = st.groups.slice(0, 1); st.matrix = [[0]]; st.groups[0].count = 1;
+  st.world.friction = 0; st.world.strength = 0;
+  const lab = new Sim(CONFIG, () => 0.5), main = new Sim(CONFIG, () => 0.5);
+  lab.setWorldSize(3200, 2000);
+  assert.equal(CONFIG.WORLD_W, 1600); assert.equal(main.cfg.WORLD_W, 1600);
+  lab.sync(st.groups); assert.equal(lab.n, 1);
+  lab.x[0] = 1590; lab.y[0] = 500; lab.vx[0] = 1000; lab.vy[0] = 0;
+  lab.step(0.016, st);
+  assert.ok(lab.x[0] > 1600 && lab.x[0] < 3200, 'no wrap at 1600, x=' + lab.x[0]);
+  lab.x[0] = 3195; lab.vx[0] = 1000; lab.step(0.016, st);
+  assert.ok(lab.x[0] < 100, 'wraps at 3200, x=' + lab.x[0]);
+  lab.setWorldSize(800, 500);
+  lab.x[0] = 795; lab.y[0] = 100; lab.vx[0] = 1000; lab.vy[0] = 0; lab.step(0.016, st);
+  assert.ok(lab.x[0] < 100, 'wraps at 800, x=' + lab.x[0]);
+  lab.setWorldSize(3200, 2000); lab.setWorldSize(800, 500); // shrink wraps stored positions
+  assert.ok(lab.x[0] >= 0 && lab.x[0] < 800);
+});

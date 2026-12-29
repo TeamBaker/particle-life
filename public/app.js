@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, removeCreature, creatureRadius, makeInstance } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, removeCreature, creatureRadius, makeInstance } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -27,7 +27,8 @@
 
   let state = load() || defaultState();
   const sim = new Sim(CONFIG);
-  sim.sync(state.groups);
+  sim.setWorldSize(labSize(state).w, labSize(state).h); // the lab torus is scaled by world.mapScale; simMain keeps the fixed CONFIG world
+  sim.sync(state.groups, state.world.countMult);
   let paused = false;
 
   // Second Sim for the main world: instance-isolated, no objects. Only the active mode's sim steps and draws.
@@ -51,6 +52,8 @@
     }));
   }
   const isMain = () => state.mode === 'main';
+  // Size of the world on screen: the fixed CONFIG world in Main, the scaled lab world in the lab.
+  const worldDims = () => (isMain() ? { w: CONFIG.WORLD_W, h: CONFIG.WORLD_H } : labSize(state));
   let hudMsg = '', hudMsgT = 0;
   function flash(msg) { hudMsg = msg; hudMsgT = performance.now() + 2500; }
 
@@ -175,6 +178,19 @@
       });
       range.addEventListener('input', () => { state.world[key] = +range.value; out.value = range.value; save(); });
       host.appendChild(pair);
+    }
+    // Lab-only settings: map scale (lab torus = 1600*S x 1000*S) and particle count multiplier (every lab group's
+    // count = max(1, round(base*M))). Both apply live while dragging and hold-to-reset to 1; neither touches Main.
+    for (const [key, label, onChange] of [
+      ['mapScale', 'Map scale', () => { const d = labSize(state); sim.setWorldSize(d.w, d.h); buildObjects(); }],
+      ['countMult', 'Particle count multiplier', () => { sim.sync(state.groups, state.world.countMult); }],
+    ]) {
+      const lim = CONFIG.WORLD_LIMITS[key];
+      host.appendChild(sliderPair({
+        label, min: lim.min, max: lim.max, step: lim.step, value: state.world[key],
+        onInput: (v) => { state.world[key] = v; onChange(); save(); },
+        getDefault: () => defaultState().world[key],
+      }));
     }
     // Max speed: a plain number input plus a "no max" checkbox. While "no max" is on the cap is disabled
     // in the sim, so the input is greyed out; unticking it enables the typed value.
@@ -513,7 +529,7 @@
       const row = document.createElement('div');
       row.className = 'object';
       row.innerHTML = `<div class="obj-head"><label>X<input type="number" step="any" data-k="x"></label><label>Y<input type="number" step="any" data-k="y"></label><label>Size<input type="number" step="any" data-k="radius"></label><button type="button" class="rm" title="Remove object" aria-label="Remove object">${icon('close')}</button></div><div class="chips" role="radiogroup" aria-label="Material"></div><div class="obj-nums"></div>`;
-      const lims = { x: [0, CONFIG.WORLD_W], y: [0, CONFIG.WORLD_H], radius: [1, Infinity] };
+      const lims = { x: [0, labSize(state).w], y: [0, labSize(state).h], radius: [1, Infinity] };
       row.querySelectorAll('input[type=number]').forEach((inp) => {
         const k = inp.dataset.k, [lo, hi] = lims[k];
         inp.min = lo; if (hi !== Infinity) inp.max = hi;
@@ -589,7 +605,7 @@
     try { localStorage.removeItem(CONFIG.STORAGE_KEY); } catch (e) { /* nothing stored anyway */ }
     const keep = { creatures: state.creatures, creatureNextId: state.creatureNextId, main: state.main, mainNextId: state.mainNextId };
     state = Object.assign(defaultState(), keep); // the lab reset must not wipe saved creatures / placed instances
-    sim.n = 0; sim.sync(state.groups); // fresh particles for fresh preset
+    sim.n = 0; sim.setWorldSize(labSize(state).w, labSize(state).h); sim.sync(state.groups, state.world.countMult); // fresh particles for fresh preset
     buildAll();
   });
   window.addEventListener('keydown', (e) => {
@@ -616,7 +632,7 @@
 
   function draw() {
     if (isMain()) { drawMain(); return; }
-    const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H;
+    const { w: W, h: H } = labSize(state);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#050608';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -664,8 +680,9 @@
   // ---- object manipulation (editor-only; objects stay static to the sim) ----------------
   // One transform shared by draw() and hit-testing so they cannot drift (CSS px, letterboxed).
   function viewT() {
-    const sc = Math.min(cssW / CONFIG.WORLD_W, cssH / CONFIG.WORLD_H);
-    return { sc, ox: (cssW - CONFIG.WORLD_W * sc) / 2, oy: (cssH - CONFIG.WORLD_H * sc) / 2 };
+    const d = worldDims();
+    const sc = Math.min(cssW / d.w, cssH / d.h);
+    return { sc, ox: (cssW - d.w * sc) / 2, oy: (cssH - d.h * sc) / 2 };
   }
   function toWorld(e) {
     const r = canvas.getBoundingClientRect(), t = viewT();
@@ -700,7 +717,7 @@
     if (dragObj >= 0) {
       const o = state.objects[dragObj];
       if (!o) { dragObj = -1; return; }
-      o.x = clamp(p.x + dragDx, 0, CONFIG.WORLD_W); o.y = clamp(p.y + dragDy, 0, CONFIG.WORLD_H);
+      const d = labSize(state); o.x = clamp(p.x + dragDx, 0, d.w); o.y = clamp(p.y + dragDy, 0, d.h);
       syncObjInputs(dragObj);
       return;
     }
@@ -735,7 +752,7 @@
     if (isMain()) {
       if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) simMain.step(dt, state); // world constants shared with the lab; instances carry their own matrices
     } else {
-      sim.sync(state.groups); // applies count edits even while paused
+      sim.sync(state.groups, state.world.countMult); // applies count edits (and the lab multiplier) even while paused
       if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) sim.step(dt, state); // Sim clamps dt to [MIN_DT, MAX_DT]
     }
     draw();
@@ -826,7 +843,7 @@
     const r = canvas.getBoundingClientRect();
     if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return null;
     const p = toWorld(e);
-    return p.x >= 0 && p.x <= CONFIG.WORLD_W && p.y >= 0 && p.y <= CONFIG.WORLD_H ? p : null;
+    const d = worldDims(); return p.x >= 0 && p.x <= d.w && p.y >= 0 && p.y <= d.h ? p : null;
   }
   function startLibraryDrag(c, e) {
     cancelDrags();
