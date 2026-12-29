@@ -288,6 +288,27 @@
     return c;
   }
 
+  /** Loads creature c into the lab, REPLACING the lab's groups, matrix and particles (previous content is discarded).
+   *  Cells are anchored at the lab centre (particle 0 there) with torus wrap; each group's count = its cell histogram.
+   *  World settings are untouched. Does not call sim.sync. Returns the number of particles loaded. */
+  function loadCreatureIntoLab(state, sim, c) {
+    const G = c.groups.length, W = sim.cfg.WORLD_W, H = sim.cfg.WORLD_H;
+    const counts = new Array(G).fill(0);
+    for (const k of c.cells) counts[k.t]++;
+    state.groups = c.groups.map((g, i) => ({ name: g.name, color: g.color, count: counts[i], preset: -1, defColor: g.color }));
+    state.matrix = c.matrix.map((r) => r.slice());
+    if (state.materials) for (const m of state.materials) { m.strengths = m.strengths.slice(0, G); while (m.strengths.length < G) m.strengths.push(0); }
+    sim._ensureCap(c.cells.length);
+    const wrap = (v, L) => { v %= L; return v < 0 ? v + L : v; };
+    sim.n = 0;
+    for (const k of c.cells) {
+      const i = sim.n++;
+      sim.x[i] = wrap(W / 2 + k.dx, W); sim.y[i] = wrap(H / 2 + k.dy, H);
+      sim.vx[i] = 0; sim.vy[i] = 0; sim.type[i] = k.t; sim.dens[i] = 0; sim.inst[i] = 0;
+    }
+    return sim.n;
+  }
+
   /** Removes a library entry only; placed instances own their copies and are untouched. */
   function removeCreature(state, id) {
     const i = (state.creatures || []).findIndex((c) => c.id === id);
@@ -979,5 +1000,5 @@
   }
   function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
 
-  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
 });

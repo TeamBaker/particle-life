@@ -179,3 +179,21 @@ test('sanitize drops garbage creatures/instances', () => {
   assert.equal(s.main.instances[0].x, 0); assert.equal(s.main.instances[0].y, CONFIG.WORLD_H);
   assert.ok(s.mainNextId > 9);
 });
+
+test('loadCreatureIntoLab: shape relative to anchor, counts = histogram, matrix swapped', () => {
+  const { st, sim } = labWith([[100, 100, 0], [110, 100, 1], [100, 130, 1]]);
+  st.matrix = [[0.5, -0.25], [0.1, 0.9]];
+  const c = L.addCreature(st, sim, 'Testy');
+  const world = Object.assign({}, st.world);
+  st.matrix = [[0, 0], [0, 0]]; st.groups[0].count = 99; sim.n = 0;
+  const n = L.loadCreatureIntoLab(st, sim, c);
+  assert.equal(n, 3);
+  assert.deepEqual(st.groups.map((g) => g.count), [1, 2]);
+  assert.deepEqual(st.matrix, c.matrix);
+  assert.deepEqual(st.world, world);
+  for (let i = 0; i < 3; i++) {
+    assert.ok(Math.abs(sim.x[i] - sim.x[0] - c.cells[i].dx) < 1e-3 && Math.abs(sim.y[i] - sim.y[0] - c.cells[i].dy) < 1e-3);
+    assert.equal(sim.type[i], c.cells[i].t);
+  }
+  assert.equal(c.cells.length, 3); // library entry untouched
+});

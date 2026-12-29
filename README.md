@@ -37,6 +37,7 @@ to share on your LAN). The server is a static file server for `public/` only. Po
   - Max speed has a **no max** checkbox (shipped ticked = off) and, like the above, a plain number input
     with no upper limit; non-numeric or below 1 falls back to "no max". Unticking enables the typed value (starts at 100).
     Velocity magnitude is clamped to the cap (direction kept); nothing else changes.
+  - Tap-to-edit (lab only): tapping a creature card in the CREATURES list loads it into the lab, REPLACING the lab's current particles, groups and matrix (no confirm; the old content is discarded). The shape is anchored at the lab centre, each group count = that creature's particle count for the group, and world settings are untouched. Edit normally afterwards; Add creature saves a new entry and leaves the tapped original alone. In Main, cards still drag to place. With a count multiplier other than 1 the lab rescales the loaded counts; keep it at 1 to edit the exact shape.
   - Sim speed: a slider from 1 to 100 = whole physics steps run per rendered frame. Dragging applies live
     (each extra step costs a full frame of CPU); the number beside it is a plain readout. Values are saved
     and restored like every other world setting; a stored value outside 1..100 is clamped back into range.

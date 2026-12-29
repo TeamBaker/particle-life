@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, removeCreature, creatureRadius, makeInstance } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, removeCreature, creatureRadius, makeInstance, loadCreatureIntoLab } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -827,7 +827,11 @@
       for (const g of c.groups) { const d = document.createElement('i'); d.style.background = g.color; card.querySelector('.dots').appendChild(d); }
       card.querySelector('.rm').addEventListener('click', () => { removeCreature(state, c.id); save(); buildCreatures(); });
       card.addEventListener('pointerdown', (e) => {
-        if (!isMain() || e.button !== 0 || e.target.closest('.rm')) return;
+        if (e.button !== 0 || e.target.closest('.rm')) return;
+        if (!isMain()) { // lab: tap = load this creature for editing (replaces the lab's content)
+          loadCreatureIntoLab(state, sim, c); save(); buildGroups(); buildMatrix(); buildMaterials(); buildObjects(); updateAddButton();
+          e.preventDefault(); return;
+        }
         startLibraryDrag(c, e); e.preventDefault();
       });
       host.appendChild(card);
