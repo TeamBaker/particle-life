@@ -42,6 +42,7 @@
       radius: { min: 20, max: 200, step: 1 },
       friction: { min: 0, max: 20, step: 0.1 },
       strength: { min: 0, max: 2000, step: 10 },
+      simSpeed: { min: 1, max: 500, step: 1 }, // sim steps per frame multiplier; range slider in the UI, applies live while dragging
       // maxSpeed / densityRadius / densityStrength are deliberately NOT here: they are plain typed numbers with no
       // ceiling (see sanitizeState), so a user can set any value they like.
     },
@@ -125,10 +126,14 @@
         radius: 70, friction: 5, strength: 150,
         maxSpeed: CONFIG.DEFAULT_MAX_SPEED, noMaxSpeed: true, // shipped behaviour: cap off
         densityRadius: CONFIG.DEFAULT_DENSITY_RADIUS, densityStrength: CONFIG.DEFAULT_DENSITY_STRENGTH,
+        simSpeed: 1,
       },
       // materials own the attraction stats; objects just point at one (mat) and may scale / override reach.
       materials: [], // [{color, strengths: [one per group, -1..1 on the 0.05 grid; + attracts], strengthMult, reach}]
       objects: [], // [{x, y, radius, mat, strengthMult, reach (number | null = follow material)}]
+      mode: 'lab', // 'lab' | 'main'
+      creatures: [], creatureNextId: 1, // library of frozen snapshots
+      main: { instances: [] }, mainNextId: 1, // placed instances (each carries its own copy of the creature)
     };
   }
 
@@ -235,6 +240,66 @@
     return true;
   }
 
+  // ---- creatures (frozen snapshots of the lab) and main-world instances ----
+  const wrapDelta = (d, L) => (d > L / 2 ? d - L : d < -L / 2 ? d + L : d);
+
+  /** Snapshot of everything in `sim` as a creature, or null when there are no particles (save is blocked).
+   *  Offsets are torus min-image deltas from particle 0. Groups/matrix are deep copies at this moment. */
+  function snapshotCreature(state, sim, name) {
+    if (!sim || sim.n === 0 || state.groups.length === 0) return null;
+    const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H, cells = [];
+    for (let i = 0; i < sim.n; i++) {
+      if (sim.type[i] >= state.groups.length) continue;
+      cells.push({ dx: wrapDelta(sim.x[i] - sim.x[0], W), dy: wrapDelta(sim.y[i] - sim.y[0], H), t: sim.type[i] });
+    }
+    if (cells.length === 0) return null;
+    if (!state.creatures) state.creatures = [];
+    const id = state.creatureNextId || 1;
+    state.creatureNextId = id + 1;
+    return {
+      id, name: String(name || 'Creature ' + id).slice(0, 24),
+      groups: state.groups.map((g) => ({ name: g.name, color: g.color })),
+      matrix: state.matrix.map((r) => r.slice()), cells,
+    };
+  }
+
+  /** Snapshots the lab and appends it to the library. Returns the creature or null. */
+  function addCreature(state, sim, name) {
+    const c = snapshotCreature(state, sim, name);
+    if (c) state.creatures.push(c);
+    return c;
+  }
+
+  /** Removes a library entry only; placed instances own their copies and are untouched. */
+  function removeCreature(state, id) {
+    const i = (state.creatures || []).findIndex((c) => c.id === id);
+    if (i < 0) return false;
+    state.creatures.splice(i, 1);
+    return true;
+  }
+
+  /** Radius (from the creature's reference particle) that contains every cell; used for the drag ghost. */
+  function creatureRadius(c) {
+    let r = 0;
+    for (const k of c.cells) r = Math.max(r, Math.hypot(k.dx, k.dy));
+    return r;
+  }
+
+  /** Adds an instance of creature c at (x, y) holding its own deep copy. Returns the instance. */
+  function makeInstance(state, c, x, y) {
+    if (!state.main) state.main = { instances: [] };
+    const id = state.mainNextId || 1;
+    state.mainNextId = id + 1;
+    const inst = {
+      id, cid: c.id, name: c.name, x, y,
+      groups: c.groups.map((g) => ({ name: g.name, color: g.color })),
+      matrix: c.matrix.map((r) => r.slice()),
+      cells: c.cells.map((k) => ({ dx: k.dx, dy: k.dy, t: k.t })),
+    };
+    state.main.instances.push(inst);
+    return inst;
+  }
+
   /** Factory count for a group: the preset's for preset groups, NEW_GROUP_COUNT for user-added ones. */
   function defaultCount(g) {
     return g.preset >= 0 ? defaultState().groups[g.preset].count : CONFIG.NEW_GROUP_COUNT;
@@ -246,6 +311,59 @@
     const pa = groups[a].preset, pb = groups[b].preset;
     if (pa >= 0 && pb >= 0) return defaultState().matrix[pa][pb];
     return a === b ? CONFIG.NEW_GROUP_SELF : CONFIG.NEW_GROUP_CROSS;
+  }
+
+  /** Validates one creature-shaped record (library entry or instance). Returns a clean copy or null. */
+  function cleanCreature(c, withPos) {
+    if (!c || typeof c !== 'object' || !Array.isArray(c.groups) || !Array.isArray(c.matrix) || !Array.isArray(c.cells)) return null;
+    const n = c.groups.length;
+    if (n < 1 || n > CONFIG.MAX_GROUPS || c.matrix.length !== n) return null;
+    const hex = (v) => (/^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : '#888888');
+    const cap = CONFIG.MAX_COUNT * CONFIG.MAX_GROUPS;
+    const cells = [];
+    for (const k of c.cells) {
+      if (cells.length >= cap) break;
+      if (k && Number.isFinite(+k.dx) && Number.isFinite(+k.dy) && k.dx !== null && k.dy !== null && Number.isInteger(k.t) && k.t >= 0 && k.t < n) cells.push({ dx: +k.dx, dy: +k.dy, t: k.t });
+    }
+    if (cells.length === 0) return null;
+    const out = {
+      name: typeof c.name === 'string' ? c.name.slice(0, 24) : 'Creature',
+      groups: c.groups.map((g, i) => ({ name: g && typeof g.name === 'string' ? g.name.slice(0, 24) : 'Group ' + (i + 1), color: hex(g && g.color) })),
+      matrix: c.matrix.map((row) => {
+        if (!Array.isArray(row) || row.length !== n) throw new Error('creature matrix not square');
+        return row.map((v) => (Number.isFinite(+v) ? quantizeCell(v) : 0));
+      }),
+      cells,
+    };
+    if (withPos) {
+      out.x = Number.isFinite(+c.x) && c.x !== null ? clamp(+c.x, 0, CONFIG.WORLD_W) : CONFIG.WORLD_W / 2;
+      out.y = Number.isFinite(+c.y) && c.y !== null ? clamp(+c.y, 0, CONFIG.WORLD_H) : CONFIG.WORLD_H / 2;
+    }
+    return out;
+  }
+
+  /** Library + instances from a raw save; absent fields give an empty library/instances. Ids are unique and the counters
+   *  always exceed every id in use, so ids never collide after a reload. */
+  function sanitizeCreatures(raw) {
+    const creatures = [], instances = [];
+    const cids = new Set(), iids = new Set();
+    let maxC = 0, maxI = 0, total = 0;
+    for (const rc of Array.isArray(raw.creatures) ? raw.creatures : []) {
+      const c = cleanCreature(rc, false);
+      if (!c || !Number.isInteger(rc.id) || rc.id < 1 || cids.has(rc.id)) continue;
+      c.id = rc.id; cids.add(c.id); maxC = Math.max(maxC, c.id); creatures.push(c);
+    }
+    const rawInst = raw.main && Array.isArray(raw.main.instances) ? raw.main.instances : [];
+    for (const ri of rawInst) {
+      const it = cleanCreature(ri, true);
+      if (!it || !Number.isInteger(ri.id) || ri.id < 1 || iids.has(ri.id)) continue;
+      if (total + it.cells.length > CONFIG.MAX_COUNT * CONFIG.MAX_GROUPS) continue; // sim capacity
+      total += it.cells.length;
+      it.id = ri.id; it.cid = Number.isInteger(ri.cid) ? ri.cid : 0;
+      iids.add(it.id); maxI = Math.max(maxI, it.id); instances.push(it);
+    }
+    const nx = (v, m) => Math.max(m + 1, Number.isInteger(v) && v >= 1 ? v : 1);
+    return { creatures, instances, creatureNextId: nx(raw.creatureNextId, maxC), mainNextId: nx(raw.mainNextId, maxI) };
   }
 
   /**
@@ -324,11 +442,16 @@
         strengthMult: multOk(o.strengthMult, 1),
         reach: reachOk(o.reach) ? +o.reach : null,
       }));
+      const cr = sanitizeCreatures(raw);
       return {
         groups, matrix, materials, objects,
+        mode: raw.mode === 'main' ? 'main' : 'lab',
+        creatures: cr.creatures, creatureNextId: cr.creatureNextId,
+        main: { instances: cr.instances }, mainNextId: cr.mainNextId,
         world: {
           radius: pick('radius'), friction: pick('friction'), strength: pick('strength'),
           maxSpeed, noMaxSpeed, densityRadius: num('densityRadius', 1), densityStrength: num('densityStrength', 0),
+          simSpeed: pick('simSpeed'),
         },
       };
     } catch (e) {
@@ -459,6 +582,14 @@
       // 0 = unknown / density off -> base strength, no stacking.
       this.dens = new Float32Array(cap);
       this.n = 0;
+      // Main-world instance isolation. `instMode` false (lab) = none of this is read and the pair loop is exactly the old one.
+      // In instance mode inst[i] = index of particle i's instance; type[i] is a LOCAL group index into that instance's matrix.
+      this.instMode = false;
+      this.inst = new Uint16Array(cap);
+      this.si = new Uint16Array(cap); // cell-ordered copy of inst for the inner loop
+      this.instM = new Float64Array(0); // all instance matrices, flattened back to back
+      this.instOff = new Int32Array(0); // instance -> offset of its matrix in instM
+      this.instG = new Int32Array(0); // instance -> its group count
       this.grid = new Grid();
       // Static-object scratch (flat, reused every step; only regrown when the object/group count grows).
       this._oc = 0; this._og = 0;
@@ -521,6 +652,7 @@
       this.vx[i] = this.vx[l]; this.vy[i] = this.vy[l];
       this.type[i] = this.type[l];
       this.dens[i] = this.dens[l];
+      this.inst[i] = this.inst[l];
     }
 
     /** Drops all particles of group idx and shifts higher type ids down, mirroring model removeGroup. */
@@ -542,11 +674,79 @@
       }
     }
 
+    // ---- main-world instances (used only by the second Sim; the lab Sim never calls these) ----
+    /** Switches this Sim to instance mode. Particles are owned by instances; call setInstances after any instance list change. */
+    enableInstances() { this.instMode = true; }
+
+    /** Re-flattens every instance's matrix into one table. Call on placement/removal only, never per frame. */
+    setInstances(instances) {
+      let total = 0;
+      for (const it of instances) total += it.groups.length * it.groups.length;
+      this.instM = new Float64Array(total);
+      this.instOff = new Int32Array(instances.length);
+      this.instG = new Int32Array(instances.length);
+      let off = 0;
+      instances.forEach((it, k) => {
+        const g = it.groups.length;
+        this.instOff[k] = off; this.instG[k] = g;
+        for (let a = 0; a < g; a++) for (let b = 0; b < g; b++) this.instM[off + a * g + b] = clamp(+it.matrix[a][b] || 0, -1, 1);
+        off += g * g;
+      });
+    }
+
+    /** Spawns instance #idx's particles at (inst.x + dx, inst.y + dy), wrapped. Returns false if over capacity. */
+    placeInstance(idx, inst) {
+      const W = this.cfg.WORLD_W, H = this.cfg.WORLD_H, cap = this.x.length;
+      if (this.n + inst.cells.length > cap) return false;
+      for (const c of inst.cells) {
+        const i = this.n++;
+        let px = (inst.x + c.dx) % W, py = (inst.y + c.dy) % H;
+        if (px < 0) px += W; if (py < 0) py += H;
+        this.x[i] = px; this.y[i] = py; this.vx[i] = 0; this.vy[i] = 0;
+        this.type[i] = c.t; this.dens[i] = 0; this.inst[i] = idx;
+      }
+      return true;
+    }
+
+    /** Drops instance #idx's particles and shifts higher instance indices down (mirrors splice on the instance list). */
+    removeInstanceAt(idx) {
+      for (let i = this.n - 1; i >= 0; i--) {
+        if (this.inst[i] === idx) this._swapRemove(i);
+        else if (this.inst[i] > idx) this.inst[i]--;
+      }
+    }
+
+    /** Rigidly shifts every particle of instance #idx by (dx, dy), wrapping on the torus. */
+    moveInstance(idx, dx, dy) {
+      const W = this.cfg.WORLD_W, H = this.cfg.WORLD_H;
+      for (let i = 0; i < this.n; i++) {
+        if (this.inst[i] !== idx) continue;
+        let px = (this.x[i] + dx) % W, py = (this.y[i] + dy) % H;
+        if (px < 0) px += W; if (py < 0) py += H;
+        this.x[i] = px; this.y[i] = py; this.vx[i] = 0; this.vy[i] = 0;
+      }
+    }
+
+    /** Instance index of the particle nearest (x, y) within `slop` world units (min-image), or -1. */
+    pickInstance(x, y, slop) {
+      const W = this.cfg.WORLD_W, H = this.cfg.WORLD_H;
+      let best = -1, bd = slop * slop;
+      for (let i = 0; i < this.n; i++) {
+        let dx = this.x[i] - x, dy = this.y[i] - y;
+        if (dx > W / 2) dx -= W; else if (dx < -W / 2) dx += W;
+        if (dy > H / 2) dy -= H; else if (dy < -H / 2) dy += H;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= bd) { bd = d2; best = this.inst[i]; }
+      }
+      return best;
+    }
+
     /** Advance by frame time dt seconds (clamped). state supplies matrix + world constants. */
     step(dt, state) {
       const cfg = this.cfg;
       dt = clamp(dt, cfg.MIN_DT, cfg.MAX_DT);
-      const G = state.groups.length, n = this.n;
+      const useInst = this.instMode;
+      const G = useInst ? 1 : state.groups.length, n = this.n;
       if (G === 0 || n === 0) return;
       const W = cfg.WORLD_W, H = cfg.WORLD_H;
       // The 3x3 shifted-cell scheme needs >=3 cells per axis, i.e. radius <= world/3 (UI max is far below).
@@ -568,15 +768,21 @@
       const qr = Math.max(rmax, rd), qr2 = qr * qr;
 
       // Flatten each frame so matrix edits land on the very next step.
-      const M = new Float64Array(G * G);
-      for (let a = 0; a < G; a++) for (let b = 0; b < G; b++) M[a * G + b] = clamp(+state.matrix[a][b] || 0, -1, 1);
+      // Instance mode: the per-instance matrices were flattened when instances changed (setInstances), not per frame.
+      let M;
+      if (useInst) M = this.instM;
+      else {
+        M = new Float64Array(G * G);
+        for (let a = 0; a < G; a++) for (let b = 0; b < G; b++) M[a * G + b] = clamp(+state.matrix[a][b] || 0, -1, 1);
+      }
 
-      const { x, y, vx, vy, type, grid, sx, sy, st, sc, dens } = this;
+      const { x, y, vx, vy, type, grid, sx, sy, st, sc, dens, inst, si, instOff, instG } = this;
       if (!densOn) dens.fill(0, 0, n); // off -> clear, so re-enabling later starts from a clean "unknown" 
       grid.build(x, y, n, qr, W, H);
       const { cols, rows, cellStart, order } = grid;
       const scratch = grid._scratch;
       for (let p = 0; p < n; p++) { const i = order[p]; sx[p] = x[i]; sy[p] = y[i]; st[p] = type[i]; sc[p] = dens[i]; }
+      if (useInst) for (let p = 0; p < n; p++) si[p] = inst[order[p]];
 
       for (let cy = 0; cy < rows; cy++) {
         for (let cx = 0; cx < cols; cx++) {
@@ -586,7 +792,9 @@
           const nc = grid.neighborCellsShifted(cx, cy, W, H);
           const shiftX = grid.shiftX, shiftY = grid.shiftY;
           for (let p = s0; p < e0; p++) {
-            const xi = sx[p], yi = sy[p], row = st[p] * G;
+            const xi = sx[p], yi = sy[p];
+            const ip = useInst ? si[p] : 0;
+            const row = useInst ? instOff[ip] + st[p] * instG[ip] : st[p] * G;
             const i = order[p];
             let fx = 0, fy = 0, cnt = 0;
             const ci = sc[p];
@@ -601,7 +809,8 @@
                 const d = Math.sqrt(d2), invd = 1 / d;
                 if (d2 < rmax2) {
                   // s = force/d, so dx*s is the force component along dx
-                  const s = d < coreD ? kCore - invd : M[row + st[q]] * (invd - kLobe * Math.abs(1 - midD * invd));
+                  // Different instances: matrix value is 0, so only the universal repel core acts (collision stays).
+                  const s = d < coreD ? kCore - invd : useInst && si[q] !== ip ? 0 : M[row + st[q]] * (invd - kLobe * Math.abs(1 - midD * invd));
                   fx += dx * s; fy += dy * s;
                 }
                 // Linear falloff, exactly 0 at the edge. Push is along (p - q) = -dx; magnitude
@@ -614,7 +823,7 @@
                 // pushes neighbours out near the edge where (1 - d/rd) ~ 0, so reusing it made the count collapse
                 // (~0.07 vs 2-4 real neighbours) and stacking vanish at equilibrium. Full weight over the inner half,
                 // linear fade over the outer half: continuous, still 0 at the edge.
-                if (d2 < rd2) {
+                if (d2 < rd2 && (!useInst || si[q] === ip)) { // no density force across instances
                   const w = dStr * (invd - invRd) * (1 + 0.5 * (ci + sc[q]));
                   fx -= dx * w; fy -= dy * w;
                   { const cw = 2 * (1 - d * invRd); cnt += cw < 1 ? cw : 1; }
@@ -635,7 +844,7 @@
       // Static objects. Force: strength * fall along the centre-particle axis (+ pulls toward the centre); fall = 1 for d <= r,
       // 1 - (d-r)/range out to d = r + range (range measured from the EDGE), exactly 0 beyond, in the same units as a matrix force (so it is scaled by the world Strength like one),
       // and NOT multiplied by the density stacking factor. Uses the nearest periodic image of each object.
-      const O = this._loadObjects(state, G);
+      const O = useInst ? 0 : this._loadObjects(state, G); // no objects in the main world
       const oX = this._ox, oY = this._oy, oR = this._orr, oS = this._os, oC = this._orc;
       if (O > 0) {
         const hw = W / 2, hh = H / 2, k = strength * dt;
@@ -708,5 +917,8 @@
     }
   }
 
-  return { CONFIG, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, randomColor, hslToHex, Grid, Sim };
+  /** Whole sim steps to run per rendered frame for a Sim speed value (always >= 1). */
+  function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
+
+  return { CONFIG, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
 });

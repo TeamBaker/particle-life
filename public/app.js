@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, quantizeCell, defaultCount, defaultCell } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, removeCreature, creatureRadius, makeInstance } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -29,6 +29,30 @@
   const sim = new Sim(CONFIG);
   sim.sync(state.groups);
   let paused = false;
+
+  // Second Sim for the main world: instance-isolated, no objects. Only the active mode's sim steps and draws.
+  const simMain = new Sim(CONFIG);
+  simMain.enableInstances();
+  let mainPal = new Int16Array(0), mainColors = []; // per (instance, local group) -> palette index, for batched drawing
+  function rebuildMain() {
+    const insts = state.main.instances;
+    simMain.n = 0;
+    simMain.setInstances(insts);
+    insts.forEach((it, k) => simMain.placeInstance(k, it));
+    refreshPalette();
+  }
+  function refreshPalette() {
+    const insts = state.main.instances;
+    mainColors = []; mainPal = new Int16Array(insts.length * CONFIG.MAX_GROUPS);
+    insts.forEach((it, k) => it.groups.forEach((g, t) => {
+      let ci = mainColors.indexOf(g.color);
+      if (ci < 0) { ci = mainColors.length; mainColors.push(g.color); }
+      mainPal[k * CONFIG.MAX_GROUPS + t] = ci;
+    }));
+  }
+  const isMain = () => state.mode === 'main';
+  let hudMsg = '', hudMsgT = 0;
+  function flash(msg) { hudMsg = msg; hudMsgT = performance.now() + 2500; }
 
   // ---- hold-to-reset ----------------------------------------------------------
   /**
@@ -133,6 +157,23 @@
         if (num.value !== '' && Number.isFinite(+num.value) && +num.value >= min) return;
         state.world[key] = num.value = defaultState().world[key]; save();
       });
+      host.appendChild(pair);
+    }
+    // Sim speed: range slider, 1..500 whole physics steps per rendered frame. Takes effect live while
+    // dragging; the number beside it is a plain readout. Hold ~600 ms to reset to 1.
+    {
+      const key = 'simSpeed', lim = CONFIG.WORLD_LIMITS.simSpeed;
+      const pair = document.createElement('div');
+      pair.className = 'ctl';
+      pair.innerHTML = `<label>Sim speed</label><span class="holdhost"><input type="range" min="${lim.min}" max="${lim.max}" step="${lim.step}" aria-label="Sim speed"><span class="hold-fill"></span></span><output></output>`;
+      const range = pair.querySelector('input'), out = pair.querySelector('output');
+      range.value = state.world[key]; // state comes from sanitizeState, so it is already inside [min, max]
+      out.value = range.value; // the readout mirrors the thumb's actual value
+      holdToReset(range, pair.querySelector('.hold-fill'), () => {
+        state.world[key] = defaultState().world[key];
+        range.value = state.world[key]; out.value = range.value; save();
+      });
+      range.addEventListener('input', () => { state.world[key] = +range.value; out.value = range.value; save(); });
       host.appendChild(pair);
     }
     // Max speed: a plain number input plus a "no max" checkbox. While "no max" is on the cap is disabled
@@ -526,8 +567,9 @@
   function setPaused(p) {
     paused = p;
     $('#btn-pause').innerHTML = `${icon(p ? 'play' : 'pause')}<span>${p ? 'Play' : 'Pause'}</span>`;
-    $('#hud-state').textContent = p ? 'paused' : '';
+    hudState();
   }
+  function hudState() { $('#hud-state').textContent = performance.now() < hudMsgT ? hudMsg : paused ? 'paused' : ''; }
   $('#btn-pause').addEventListener('click', () => setPaused(!paused));
   $('#btn-scatter').addEventListener('click', () => sim.scatter());
   $('#btn-add').addEventListener('click', () => {
@@ -545,7 +587,8 @@
   });
   $('#btn-reset').addEventListener('click', () => {
     try { localStorage.removeItem(CONFIG.STORAGE_KEY); } catch (e) { /* nothing stored anyway */ }
-    state = defaultState();
+    const keep = { creatures: state.creatures, creatureNextId: state.creatureNextId, main: state.main, mainNextId: state.mainNextId };
+    state = Object.assign(defaultState(), keep); // the lab reset must not wipe saved creatures / placed instances
     sim.n = 0; sim.sync(state.groups); // fresh particles for fresh preset
     buildAll();
   });
@@ -555,7 +598,7 @@
     }
   });
 
-  function buildAll() { buildWorld(); buildGroups(); buildMatrix(); buildMaterials(); buildObjects(); updateAddButton(); }
+  function buildAll() { buildWorld(); buildGroups(); buildMatrix(); buildMaterials(); buildObjects(); updateAddButton(); buildCreatures(); buildInstances(); applyMode(); }
 
   // ---- rendering --------------------------------------------------------------
   const canvas = $('#world');
@@ -572,6 +615,7 @@
   resize();
 
   function draw() {
+    if (isMain()) { drawMain(); return; }
     const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#050608';
@@ -642,7 +686,7 @@
   }
   let hoverObj = -1, dragObj = -1, dragDx = 0, dragDy = 0;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isMain()) return;
     const p = toWorld(e), i = pickObject(p);
     if (i < 0) return;
     dragObj = i; dragDx = state.objects[i].x - p.x; dragDy = state.objects[i].y - p.y;
@@ -651,6 +695,7 @@
     e.preventDefault();
   });
   canvas.addEventListener('pointermove', (e) => {
+    if (isMain()) return;
     const p = toWorld(e);
     if (dragObj >= 0) {
       const o = state.objects[dragObj];
@@ -672,7 +717,7 @@
   canvas.addEventListener('pointercancel', endDrag);
   canvas.addEventListener('pointerleave', () => { if (dragObj < 0) { hoverObj = -1; canvas.style.cursor = ''; } });
   canvas.addEventListener('wheel', (e) => {
-    if (dragObj >= 0) return; // resizing is locked while an object is being moved
+    if (isMain() || dragObj >= 0) return; // main world: wheel does nothing; resizing is locked while an object is being moved
     const i = pickObject(toWorld(e));
     if (i < 0) return;
     e.preventDefault();
@@ -687,21 +732,241 @@
     requestAnimationFrame(frame);
     const dt = (now - last) / 1000;
     last = now;
-    sim.sync(state.groups); // applies count edits even while paused
-    if (!paused) sim.step(dt, state); // Sim clamps dt to [MIN_DT, MAX_DT]
+    if (isMain()) {
+      if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) simMain.step(dt, state); // world constants shared with the lab; instances carry their own matrices
+    } else {
+      sim.sync(state.groups); // applies count edits even while paused
+      if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) sim.step(dt, state); // Sim clamps dt to [MIN_DT, MAX_DT]
+    }
     draw();
     fpsFrames++;
     if (now - fpsT >= 500) {
       $('#hud-fps').textContent = Math.round((fpsFrames * 1000) / (now - fpsT)) + ' fps';
-      $('#hud-count').textContent = sim.n + ' particles';
-      fpsFrames = 0; fpsT = now;
+      $('#hud-count').textContent = (isMain() ? simMain.n : sim.n) + ' particles';
+      $('#btn-add-creature').disabled = sim.n === 0;
+      fpsFrames = 0; fpsT = now; hudState();
+    }
+  }
+
+  // ---- creatures + main world ---------------------------------------------------------
+  function setMode(m) {
+    if (m === state.mode) return;
+    cancelDrags();
+    state.mode = m;
+    closePop();
+    if (m === 'main') rebuildMain();
+    applyMode(); buildCreatures(); save();
+  }
+  function applyMode() {
+    document.body.classList.toggle('mode-main', isMain());
+    $('#tab-lab').classList.toggle('sel', !isMain()); $('#tab-main').classList.toggle('sel', isMain());
+    $('#tab-lab').setAttribute('aria-selected', String(!isMain())); $('#tab-main').setAttribute('aria-selected', String(isMain()));
+    if (isMain() && simMain.instM.length === 0 && state.main.instances.length) rebuildMain();
+    canvas.style.cursor = '';
+  }
+  $('#tab-lab').addEventListener('click', () => setMode('lab'));
+  $('#tab-main').addEventListener('click', () => setMode('main'));
+
+  function addCreatureFromUi() {
+    const inp = $('#creature-name');
+    const c = addCreature(state, sim, inp.value.trim() || 'Creature ' + (state.creatureNextId || 1));
+    if (!c) { flash('no particles to save'); hudState(); return; }
+    inp.value = '';
+    save(); buildCreatures();
+  }
+  $('#btn-add-creature').addEventListener('click', addCreatureFromUi);
+  $('#creature-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') addCreatureFromUi(); e.stopPropagation(); });
+  $('#creature-name').placeholder = 'Creature name';
+
+  function buildCreatures() {
+    const host = $('#creatures');
+    host.innerHTML = '';
+    if (!state.creatures.length) host.innerHTML = '<div class="empty">No creatures saved.</div>';
+    for (const c of state.creatures) {
+      const card = document.createElement('div');
+      card.className = 'ccard' + (isMain() ? ' draggable' : '');
+      card.innerHTML = '<span class="dots"></span><span class="cn"></span><span class="cc"></span>' + `<button type="button" class="rm sm" title="Delete creature (placed copies stay)" aria-label="Delete creature">${icon('close')}</button>`;
+      card.querySelector('.cn').textContent = c.name;
+      card.querySelector('.cc').textContent = c.cells.length + ' particles';
+      for (const g of c.groups) { const d = document.createElement('i'); d.style.background = g.color; card.querySelector('.dots').appendChild(d); }
+      card.querySelector('.rm').addEventListener('click', () => { removeCreature(state, c.id); save(); buildCreatures(); });
+      card.addEventListener('pointerdown', (e) => {
+        if (!isMain() || e.button !== 0 || e.target.closest('.rm')) return;
+        startLibraryDrag(c, e); e.preventDefault();
+      });
+      host.appendChild(card);
+    }
+  }
+  function buildInstances() {
+    const host = $('#instances');
+    host.innerHTML = '';
+    const insts = state.main.instances;
+    if (!insts.length) host.innerHTML = '<div class="empty">Nothing placed.</div>';
+    insts.forEach((it, k) => {
+      const row = document.createElement('div');
+      row.className = 'irow';
+      row.innerHTML = `<span class="cn"></span><span class="cc"></span><button type="button" class="rm sm" title="Remove" aria-label="Remove instance">${icon('close')}</button>`;
+      row.querySelector('.cn').textContent = it.name;
+      row.querySelector('.cc').textContent = it.cells.length + ' particles';
+      row.querySelector('.rm').addEventListener('click', () => {
+        simMain.removeInstanceAt(k); insts.splice(k, 1); simMain.setInstances(insts); refreshPalette();
+        save(); buildInstances();
+      });
+      host.appendChild(row);
+    });
+  }
+  $('#btn-clear-main').addEventListener('click', () => {
+    state.main.instances.length = 0; simMain.n = 0; simMain.setInstances([]); refreshPalette();
+    save(); buildInstances();
+  });
+
+  // Drag & drop with pointer events: library card -> canvas (ghost + live preview), and canvas particles -> move an instance.
+  let libDrag = null, dropPreview = null, instDrag = null, ghost = null;
+  function overWorld(e) {
+    const r = canvas.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return null;
+    const p = toWorld(e);
+    return p.x >= 0 && p.x <= CONFIG.WORLD_W && p.y >= 0 && p.y <= CONFIG.WORLD_H ? p : null;
+  }
+  function startLibraryDrag(c, e) {
+    cancelDrags();
+    libDrag = { c };
+    ghost = document.createElement('div');
+    ghost.id = 'drag-ghost';
+    const d = Math.max(20, creatureRadius(c) * 2 * viewT().sc + 8);
+    ghost.style.width = ghost.style.height = d + 'px';
+    document.body.appendChild(ghost);
+    moveLibraryDrag(e);
+    window.addEventListener('pointermove', moveLibraryDrag);
+    window.addEventListener('pointerup', endLibraryDrag);
+    window.addEventListener('pointercancel', cancelDrags);
+  }
+  function moveLibraryDrag(e) {
+    if (!libDrag) return;
+    ghost.style.left = e.clientX + 'px'; ghost.style.top = e.clientY + 'px';
+    const p = overWorld(e);
+    dropPreview = p ? { c: libDrag.c, x: p.x, y: p.y } : null;
+    ghost.style.opacity = p ? '0.35' : '1';
+  }
+  function endLibraryDrag(e) {
+    if (!libDrag) return;
+    const p = overWorld(e), c = libDrag.c;
+    cancelDrags();
+    if (!p) return; // released elsewhere: cancel
+    if (simMain.n + c.cells.length > simMain.x.length) { flash('world is full'); hudState(); return; }
+    const inst = makeInstance(state, c, p.x, p.y);
+    simMain.setInstances(state.main.instances);
+    simMain.placeInstance(state.main.instances.length - 1, inst);
+    refreshPalette();
+    save(); buildInstances();
+  }
+  function cancelDrags() {
+    window.removeEventListener('pointermove', moveLibraryDrag);
+    window.removeEventListener('pointerup', endLibraryDrag);
+    window.removeEventListener('pointercancel', cancelDrags);
+    if (ghost) ghost.remove();
+    ghost = null; libDrag = null; dropPreview = null;
+    if (instDrag) { instDrag = null; save(); }
+  }
+  const GRAB_SLOP = 15; // world units
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!isMain() || e.button !== 0) return;
+    const p = toWorld(e), k = simMain.pickInstance(p.x, p.y, GRAB_SLOP);
+    if (k < 0) return;
+    instDrag = { k, x: p.x, y: p.y };
+    canvas.setPointerCapture(e.pointerId);
+    canvas.style.cursor = 'grabbing';
+    e.preventDefault();
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!isMain()) return;
+    const p = toWorld(e);
+    if (instDrag) {
+      const dx = p.x - instDrag.x, dy = p.y - instDrag.y;
+      instDrag.x = p.x; instDrag.y = p.y;
+      simMain.moveInstance(instDrag.k, dx, dy);
+      const it = state.main.instances[instDrag.k], W = CONFIG.WORLD_W, H = CONFIG.WORLD_H;
+      it.x = (((it.x + dx) % W) + W) % W; it.y = (((it.y + dy) % H) + H) % H;
+      return;
+    }
+    canvas.style.cursor = simMain.pickInstance(p.x, p.y, GRAB_SLOP) >= 0 ? 'grab' : '';
+  });
+  const endInstDrag = (e) => {
+    if (!instDrag) return;
+    instDrag = null; save();
+    if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    canvas.style.cursor = '';
+  };
+  canvas.addEventListener('pointerup', endInstDrag);
+  canvas.addEventListener('pointercancel', endInstDrag);
+
+  // Grass: rendered once into an offscreen canvas at world size, then just blitted each frame.
+  let grass = null;
+  function makeGrass() {
+    const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    let seed = 1234567;
+    const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const grad = g.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#3f7d34'); grad.addColorStop(1, '#2f6a2b');
+    g.fillStyle = grad; g.fillRect(0, 0, W, H);
+    for (let i = 0; i < 70; i++) { // darker patches
+      const x = rnd() * W, y = rnd() * H, r = 40 + rnd() * 110;
+      const rg = g.createRadialGradient(x, y, 0, x, y, r);
+      rg.addColorStop(0, 'rgba(20,60,22,0.28)'); rg.addColorStop(1, 'rgba(20,60,22,0)');
+      g.fillStyle = rg; g.fillRect(x - r, y - r, 2 * r, 2 * r);
+    }
+    const shades = ['#2b5e27', '#4b9140', '#5aa84a', '#356f30'];
+    g.lineWidth = 1.2; g.lineCap = 'round';
+    for (let i = 0; i < 9000; i++) {
+      const x = rnd() * W, y = rnd() * H, len = 3 + rnd() * 5, lean = (rnd() - 0.5) * 4;
+      g.strokeStyle = shades[(rnd() * shades.length) | 0];
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + lean, y - len); g.stroke();
+    }
+    return cv;
+  }
+
+  function drawMain() {
+    const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#050608';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const scale = Math.min(cssW / W, cssH / H) * dpr;
+    ctx.setTransform(scale, 0, 0, scale, (canvas.width - W * scale) / 2, (canvas.height - H * scale) / 2);
+    if (!grass) grass = makeGrass();
+    ctx.drawImage(grass, 0, 0);
+    const { x, y, type, inst, n } = simMain, R = CONFIG.DOT_RADIUS, MG = CONFIG.MAX_GROUPS;
+    ctx.fillStyle = 'rgba(0,0,0,0.35)'; // dark halo so every colour reads on grass
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) { ctx.moveTo(x[i] + R + 1, y[i]); ctx.arc(x[i], y[i], R + 1, 0, 6.2832); }
+    ctx.fill();
+    for (let c = 0; c < mainColors.length; c++) {
+      ctx.fillStyle = mainColors[c];
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        if (mainPal[inst[i] * MG + type[i]] !== c) continue;
+        ctx.moveTo(x[i] + R, y[i]); ctx.arc(x[i], y[i], R, 0, 6.2832);
+      }
+      ctx.fill();
+    }
+    if (dropPreview) { // live preview of the creature at the cursor
+      const { c, x: px, y: py } = dropPreview;
+      ctx.globalAlpha = 0.6;
+      for (const k of c.cells) {
+        ctx.fillStyle = c.groups[k.t].color;
+        ctx.beginPath(); ctx.arc(px + k.dx, py + k.dy, R, 0, 6.2832); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
     }
   }
 
   // test/diagnostic hook, harmless in normal use
-  window.__particleLife = { get state() { return state; }, sim };
+  window.__particleLife = { get state() { return state; }, sim, simMain };
 
   buildAll();
+  if (isMain()) rebuildMain();
   showStorageNote();
   save(); // persist the sanitized/default state immediately
   requestAnimationFrame(frame);

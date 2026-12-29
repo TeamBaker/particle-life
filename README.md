@@ -34,12 +34,15 @@ to share on your LAN). The server is a static file server for `public/` only. Po
   - Max speed has a **no max** checkbox (shipped ticked = off) and, like the above, a plain number input
     with no upper limit; non-numeric or below 1 falls back to "no max". Unticking enables the typed value (starts at 100).
     Velocity magnitude is clamped to the cap (direction kept); nothing else changes.
+  - Sim speed: a slider from 1 to 500 = whole physics steps run per rendered frame. Dragging applies live
+    (each extra step costs a full frame of CPU); the number beside it is a plain readout. Values are saved
+    and restored like every other world setting; a stored value outside 1..500 is clamped back into range.
 - **Hold to reset**: press and hold ~600 ms without moving on a matrix cell, group count slider, group
   color swatch, world slider or Density radius / Density strength / Max speed number input to reset it to its default (a fill charges, then flashes). Moving more
   than a few pixels cancels the hold and the normal drag takes over. Defaults: matrix cell = the preset's
   value for that pair (user-added groups: cross 0, self -0.1); count = 300 (preset groups) / 200
   (user-added); color = the preset color / the color the group was created with; Radius 70, Friction 5,
-  Strength 150; Density radius 25, Density strength 0; Max speed = "no max" ticked (its value also returns to 100).
+  Strength 150; Density radius 25, Density strength 0; Sim speed 1; Max speed = "no max" ticked (its value also returns to 100).
   Name fields and the number boxes beside sliders are not hold targets. Works while paused. On a color swatch a quick click
   still opens the picker; a hold-reset does not.
 - **Sim**: pause/play (space), re-scatter positions, reset to the shipped preset (also clears saved state).

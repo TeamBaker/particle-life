@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Particle Life</title>
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 <!-- Icon sprite: all icons are inline SVG, no emoji, no external assets. -->
@@ -24,22 +24,41 @@
   </main>
 
   <aside id="panel">
+    <div id="tabs" role="tablist"><button type="button" id="tab-lab" role="tab" class="tab">Lab</button><button type="button" id="tab-main" role="tab" class="tab">Main world</button></div>
     <section>
       <h2>Sim</h2>
       <div class="btnrow">
         <button id="btn-pause" type="button" title="Pause / play (space)"><svg class="ico"><use href="#i-pause"/></svg><span>Pause</span></button>
-        <button id="btn-scatter" type="button" title="Randomize all positions"><svg class="ico"><use href="#i-scatter"/></svg><span>Re-scatter</span></button>
-        <button id="btn-reset" type="button" title="Restore the shipped preset and clear saved state"><svg class="ico"><use href="#i-reset"/></svg><span>Reset preset</span></button>
+        <button id="btn-scatter" type="button" class="lab-only" title="Randomize all positions"><svg class="ico"><use href="#i-scatter"/></svg><span>Re-scatter</span></button>
+        <button id="btn-reset" type="button" class="lab-only" title="Restore the shipped preset and clear saved state"><svg class="ico"><use href="#i-reset"/></svg><span>Reset preset</span></button>
       </div>
       <p id="storage-note" class="note" hidden></p>
     </section>
 
-    <section>
+    <section id="sec-creatures">
+      <div class="h-row">
+        <h2>Creatures</h2>
+        <span class="lab-only addc"><input type="text" id="creature-name" maxlength="24" aria-label="Creature name"><button id="btn-add-creature" type="button" class="small"><svg class="ico"><use href="#i-plus"/></svg><span>Add creature</span></button></span>
+      </div>
+      <p class="note lab-only">Saves every particle in the lab as a creature (a copy; the lab is untouched).</p>
+      <p class="note main-only">Drag a creature onto the world. Drag placed particles to move their creature.</p>
+      <div id="creatures"></div>
+    </section>
+
+    <section id="sec-instances" class="main-only">
+      <div class="h-row">
+        <h2>Instances</h2>
+        <button id="btn-clear-main" type="button" class="small"><span>Clear world</span></button>
+      </div>
+      <div id="instances"></div>
+    </section>
+
+    <section class="lab-only">
       <h2>World</h2>
       <div id="world-controls"></div>
     </section>
 
-    <section>
+    <section class="lab-only">
       <div class="h-row">
         <h2>Groups</h2>
         <button id="btn-add" type="button" class="small"><svg class="ico"><use href="#i-plus"/></svg><span>Add group</span></button>
@@ -47,7 +66,7 @@
       <div id="groups"></div>
     </section>
 
-    <section>
+    <section class="lab-only">
       <div class="h-row">
         <h2>Materials</h2>
         <button id="btn-add-material" type="button" class="small"><svg class="ico"><use href="#i-plus"/></svg><span>Add material</span></button>
@@ -56,7 +75,7 @@
       <div id="materials"></div>
     </section>
 
-    <section>
+    <section class="lab-only">
       <div class="h-row">
         <h2>Objects</h2>
         <button id="btn-add-object" type="button" class="small"><svg class="ico"><use href="#i-plus"/></svg><span>Add object</span></button>
@@ -65,14 +84,14 @@
       <div id="objects"></div>
     </section>
 
-    <section>
+    <section class="lab-only">
       <h2>Matrix</h2>
       <p class="note">Row is pulled by column. +1 pull, -1 push. Click a square to edit it.</p>
       <div id="matrix-wrap"><div id="matrix"></div></div>
     </section>
   </aside>
 </div>
-<script src="life.js?v=4"></script>
-<script src="app.js?v=6"></script>
+<script src="life.js?v=6"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>
