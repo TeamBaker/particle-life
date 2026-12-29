@@ -29,7 +29,8 @@ to share on your LAN). The server is a static file server for `public/` only. Po
   non-numeric or below 1 falls back to "no max"). Unticking "no max" enables the typed value; the
   starting values are 40 neighbours (whole numbers) and 100 world units/s.
   - Max density: the most OTHER particles allowed within one interaction radius of a particle. Above it,
-    that particle gets an extra push away from its neighbours, proportional to the excess.
+    EACH of its neighbours pushes it directly away (pairwise repulsion), so dense knots dissolve from the
+    inside instead of only eroding at the surface.
   - Max speed: velocity magnitude is clamped to the cap (direction kept); nothing else changes.
 - **Hold to reset**: press and hold ~600 ms without moving on a matrix cell, group count slider, group
   color swatch, world slider or Max density / Max speed number input to reset it to its default (a fill charges, then flashes). Moving more
@@ -64,8 +65,11 @@ physics constants are the World sliders.
 - Max density (`DENSITY_EDGE_BAND`, `DENSITY_PUSH`): the neighbour count is soft, so it changes
   continuously (a neighbour counts 1 inside `(1-0.1)*radius` and fades linearly to 0 at the radius; it is
   never above the true integer count, so there is exactly no extra force at or below the cap). With
-  `rho` the soft count and `u` the mean unit vector toward the neighbours, the extra force is
-  `-DENSITY_PUSH * (rho - cap) * u` (`DENSITY_PUSH` = 2 force units per excess neighbour, i.e. O(1) so it can out-muscle the summed matrix forces of a dense blob; scaled by `strength` like any force).
+  `rho` the soft count (taken from the PREVIOUS step, so no extra grid pass; frame 1 has no push), every
+  neighbour `q` within the radius adds to particle `p` the force `DENSITY_PUSH * (rho - cap) / rho * c` along
+  `(p - q)/|p - q|`, with `c` the soft membership weight. Summed over ~`rho` neighbours that is ~`DENSITY_PUSH`
+  force units per excess neighbour (64, tuned headlessly: at cap 12 the steady-state p90 is ~13 and max ~16);
+  scaled by `strength` like any force. It is per pair because one push along the crowd's mean direction cancels at a clump's centre and leaves cores intact.
 - Max speed: after the velocity update, `|v|` above the cap is rescaled to the cap.
 - Timestep: one step per frame with `dt` = real frame time clamped to `[MIN_DT, MAX_DT]` = `[1/240, 1/30]` s,
   so a backgrounded tab cannot cause an explosive step.

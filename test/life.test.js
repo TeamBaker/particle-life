@@ -280,22 +280,64 @@ test('max speed clamps velocity magnitude, and is a no-op with "no max"', () => 
   assert.ok(Math.abs(run({}) - 500) < 1e-3);
 });
 
-test('max density pushes outward only above the cap (zero extra force at or below it)', () => {
-  // Particle 0 at the origin of a crowd of 6 neighbours all on its +x side, inside the full-weight zone.
-  const accel = (extra) => {
-    const sim = new L.Sim(CONFIG, rng(1));
-    sim.n = 7; sim.x[0] = 500; sim.y[0] = 500;
-    for (let k = 1; k <= 6; k++) { sim.x[k] = 530 + k; sim.y[k] = 500 + (k - 3.5) * 2; }
-    sim.step(1 / 60, twoWorld(extra));
-    return sim.vx[0];
+// The pairwise push reads each particle's PREVIOUS-step rho (sim.rho), so tests seed it directly.
+// Particle 0 sits at (500,500); the others are placed at offsets from it, all inside the full-weight zone.
+function densDelta(offsets, rho0, extra, K) {
+  const run = (w) => {
+    const old = CONFIG.DENSITY_PUSH;
+    if (K !== undefined) CONFIG.DENSITY_PUSH = K;
+    try {
+      const sim = new L.Sim(CONFIG, rng(1));
+      sim.n = offsets.length + 1; sim.x[0] = 500; sim.y[0] = 500; sim.rho[0] = rho0;
+      offsets.forEach(([dx, dy], k) => { sim.x[k + 1] = 500 + dx; sim.y[k + 1] = 500 + dy; });
+      sim.step(1 / 60, twoWorld(w));
+      return [sim.vx[0], sim.vy[0]];
+    } finally { CONFIG.DENSITY_PUSH = old; }
   };
-  const base = accel({});
-  assert.equal(accel({ noMaxDensity: false, maxDensity: 6 }), base, 'at the cap: identical');
-  assert.equal(accel({ noMaxDensity: false, maxDensity: 20 }), base, 'below the cap: identical');
-  assert.equal(accel({ noMaxDensity: true, maxDensity: 1 }), base, '"no max" disables it');
-  const over = accel({ noMaxDensity: false, maxDensity: 3 });
-  assert.ok(over < base, 'neighbours are at +x, so the extra push is toward -x');
-  assert.ok(accel({ noMaxDensity: false, maxDensity: 1 }) < over, 'grows with the excess');
+  const base = run({}), on = run(extra);
+  return [on[0] - base[0], on[1] - base[1]];
+}
+
+test('pairwise excess push points away from each specific neighbour, not the mean', () => {
+  const A = [30, 0], B = [0, 40];
+  const capped = { noMaxDensity: false, maxDensity: 4 };
+  const [ax, ay] = densDelta([A], 10, capped);
+  const [bx, by] = densDelta([B], 10, capped);
+  const [sx, sy] = densDelta([A, B], 10, capped);
+  assert.ok(ax < 0 && Math.abs(ay) < 1e-9, 'A is at +x: pushed along -x only');
+  assert.ok(by < 0 && Math.abs(bx) < 1e-9, 'B is at +y: pushed along -y only');
+  assert.ok(Math.abs(sx - ax) < 1e-9 && Math.abs(sy - by) < 1e-9, 'each neighbour contributes its own independent push');
+  // Expected magnitude: strength * dt * K * (rho - cap) / rho * c, with c = 1 well inside the radius.
+  const exp = 500 * (1 / 60) * CONFIG.DENSITY_PUSH * (10 - 4) / 10;
+  assert.ok(Math.abs(ax + exp) < 1e-6 * exp, 'magnitude matches DENSITY_PUSH * (rho - cap) / rho');
+});
+
+test('pairwise push does not cancel in a symmetric clump: opposite neighbours both repel', () => {
+  // The mean direction of two opposite neighbours is ~0, so the old single-vector push vanished here.
+  // Seeding the two OUTER particles over the cap, each is pushed away from the centre one.
+  const mk = (w) => {
+    const sim = new L.Sim(CONFIG, rng(1));
+    sim.n = 3; sim.x[0] = 500; sim.y[0] = 500; sim.x[1] = 530; sim.y[1] = 500; sim.x[2] = 470; sim.y[2] = 500;
+    sim.rho[1] = 10; sim.rho[2] = 10;
+    sim.step(1 / 60, twoWorld(w));
+    return sim;
+  };
+  const on = mk({ noMaxDensity: false, maxDensity: 4 }), base = mk({});
+  assert.ok(on.vx[1] > base.vx[1] && on.vx[2] < base.vx[2], 'pushed outward, away from the centre');
+});
+
+test('density push is exactly zero at or below the cap and when rho is unknown; scales with DENSITY_PUSH', () => {
+  const offs = [[30, 0], [20, 10], [25, -8]];
+  for (const cap of [10, 12, 50]) {
+    assert.deepEqual(densDelta(offs, 10, { noMaxDensity: false, maxDensity: cap }), [0, 0], 'rho <= cap -> no force (cap ' + cap + ')');
+  }
+  assert.deepEqual(densDelta(offs, 0, { noMaxDensity: false, maxDensity: 1 }), [0, 0], 'no stored rho (frame 1) -> no push');
+  assert.deepEqual(densDelta(offs, 10, { noMaxDensity: true, maxDensity: 1 }), [0, 0], '"no max" disables it');
+  const c = { noMaxDensity: false, maxDensity: 4 };
+  const d1 = densDelta(offs, 10, c, 10), d2 = densDelta(offs, 10, c, 20);
+  assert.ok(Math.abs(d2[0] - 2 * d1[0]) < 1e-4 && Math.abs(d2[1] - 2 * d1[1]) < 1e-4, 'linear in DENSITY_PUSH');
+  const more = densDelta(offs, 10, { noMaxDensity: false, maxDensity: 1 }, 10);
+  assert.ok(Math.hypot(...more) > Math.hypot(...d1), 'grows with the excess');
 });
 
 test('density push is symmetric-crowd neutral and continuous across the radius edge', () => {
@@ -381,4 +423,41 @@ test('max density cap 12 at factory defaults actually reduces crowding; cap off 
   };
   assert.ok(run(12) < 18, 'capped: mean soft band density stays near the cap');
   assert.ok(run(0) > 18, 'uncapped: clumps grow past it');
+});
+
+test('density cap 12 steady state: the tail collapses, not just the mean; loose cap and cap off behave', () => {
+  const run = (cap) => {
+    const st = L.defaultState();
+    if (cap) { st.world.noMaxDensity = false; st.world.maxDensity = cap; }
+    const sim = new L.Sim(CONFIG, rng(7));
+    sim.sync(st.groups);
+    let maxv = 0;
+    for (let s = 0; s < 600; s++) {
+      sim.step(1 / 60, st);
+      for (let i = 0; i < sim.n; i++) maxv = Math.max(maxv, Math.hypot(sim.vx[i], sim.vy[i]));
+    }
+    const R = st.world.radius, e = 0.1 * R, r = [];
+    for (let i = 0; i < sim.n; i++) {
+      let t = 0;
+      for (let j = 0; j < sim.n; j++) {
+        if (i === j) continue;
+        let dx = Math.abs(sim.x[j] - sim.x[i]), dy = Math.abs(sim.y[j] - sim.y[i]);
+        if (dx > CONFIG.WORLD_W / 2) dx = CONFIG.WORLD_W - dx;
+        if (dy > CONFIG.WORLD_H / 2) dy = CONFIG.WORLD_H - dy;
+        const d = Math.hypot(dx, dy);
+        if (d < R) t += Math.min(1, (R - d) / e);
+      }
+      r.push(t);
+    }
+    assert.ok(Number.isFinite(maxv));
+    r.sort((a, b) => a - b);
+    return { mean: r.reduce((a, b) => a + b, 0) / r.length, p90: r[Math.floor(r.length * 0.9)], max: r[r.length - 1], maxv };
+  };
+  const off = run(0), tight = run(12), loose = run(60);
+  assert.ok(tight.mean <= 13, 'mean at/just below the cap: ' + tight.mean);
+  assert.ok(tight.p90 <= 14, 'p90 collapsed (was 14-16 with the mean-vector push): ' + tight.p90);
+  assert.ok(tight.max <= 17, 'max collapsed (was 19-25): ' + tight.max);
+  assert.ok(tight.maxv < off.maxv * 5, 'smooth: peak speed same order as no cap: ' + tight.maxv + ' vs ' + off.maxv);
+  assert.ok(loose.mean > 20 && loose.max > 50, 'loose cap: big clusters survive: ' + JSON.stringify(loose));
+  assert.ok(off.mean > 18 && off.max > 50, 'cap off: clumps grow');
 });

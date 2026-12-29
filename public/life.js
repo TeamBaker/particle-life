@@ -56,10 +56,10 @@
     // particle crossing the radius edge nudges the count by a fraction instead of popping by 1.
     // The count never exceeds the true integer count, so no push occurs at or below the cap.
     DENSITY_EDGE_BAND: 0.1,
-    // Outward push per unit of excess neighbours, aimed away from the neighbours' mean direction, in force
-    // units (same scale as the matrix force, so it is multiplied by `strength` in the velocity update like
-    // every force). It must be O(1) per excess neighbour: a particle in a blob sums many coherent pair forces.
-    DENSITY_PUSH: 2,
+    // Pairwise excess repulsion: when a particle's (previous-step) soft count rho exceeds the cap, EACH neighbour
+    // pushes it away along (p - q) with magnitude DENSITY_PUSH * (rho - cap) / rho * membership. Summed over
+    // ~rho neighbours that is ~DENSITY_PUSH per excess neighbour. Force units (scaled by `strength` like every force).
+    DENSITY_PUSH: 64,
 
     // Hold-to-reset gesture: press this long without moving more than HOLD_MOVE_PX to reset a value.
     HOLD_MS: 600,
@@ -353,6 +353,10 @@
       this.sx = new Float64Array(cap);
       this.sy = new Float64Array(cap);
       this.st = new Uint8Array(cap);
+      // Soft neighbour count from the PREVIOUS step, per particle (indexed like x/y). The pairwise density
+      // push needs rho mid-loop, but rho is only complete after the loop; one frame of lag is invisible for
+      // a slow pressure effect and avoids a second grid pass. 0 = unknown -> no push (frame 1, new spawns).
+      this.rho = new Float32Array(cap);
       this.n = 0;
       this.grid = new Grid();
     }
@@ -363,6 +367,7 @@
       this.y[i] = this.rng() * this.cfg.WORLD_H;
       this.vx[i] = 0; this.vy[i] = 0;
       this.type[i] = t;
+      this.rho[i] = 0;
     }
 
     /** Makes per-group particle counts equal the model's, in place. Safe to call every frame. */
@@ -389,6 +394,7 @@
       this.x[i] = this.x[l]; this.y[i] = this.y[l];
       this.vx[i] = this.vx[l]; this.vy[i] = this.vy[l];
       this.type[i] = this.type[l];
+      this.rho[i] = this.rho[l];
     }
 
     /** Drops all particles of group idx and shifts higher type ids down, mirroring model removeGroup. */
@@ -405,7 +411,7 @@
       for (let i = 0; i < this.n; i++) {
         this.x[i] = this.rng() * this.cfg.WORLD_W;
         this.y[i] = this.rng() * this.cfg.WORLD_H;
-        this.vx[i] = 0; this.vy[i] = 0;
+        this.vx[i] = 0; this.vy[i] = 0; this.rho[i] = 0;
       }
     }
 
@@ -433,7 +439,10 @@
       const M = new Float64Array(G * G);
       for (let a = 0; a < G; a++) for (let b = 0; b < G; b++) M[a * G + b] = clamp(+state.matrix[a][b] || 0, -1, 1);
 
-      const { x, y, vx, vy, type, grid, sx, sy, st } = this;
+      const { x, y, vx, vy, type, grid, sx, sy, st, rho: rhoPrev } = this;
+      // Cap switched off: forget stale counts so re-enabling later cannot push on old data.
+      if (!densOn && this._rhoLive) { rhoPrev.fill(0, 0, n); this._rhoLive = false; }
+      if (densOn) this._rhoLive = true;
       grid.build(x, y, n, rmax, W, H);
       const { cols, rows, cellStart, order } = grid;
       const scratch = grid._scratch;
@@ -448,7 +457,11 @@
           const shiftX = grid.shiftX, shiftY = grid.shiftY;
           for (let p = s0; p < e0; p++) {
             const xi = sx[p], yi = sy[p], row = st[p] * G;
-            let fx = 0, fy = 0, rho = 0, ux = 0, uy = 0; // rho = soft neighbour count, (ux,uy) = its weighted direction sum
+            const i = order[p];
+            let fx = 0, fy = 0, rho = 0; // rho = soft neighbour count this step
+            // Per-pair excess push strength from last step's rho (0 at or below the cap -> exactly no force).
+            const rp = densOn ? rhoPrev[i] : 0;
+            const pk = rp > dCap ? pushK * (rp - dCap) / rp : 0;
             for (let k = 0; k < nc; k++) {
               const cell = scratch[k], ox = shiftX[k], oy = shiftY[k];
               for (let q = cellStart[cell], qe = cellStart[cell + 1]; q < qe; q++) {
@@ -463,16 +476,14 @@
                 fx += dx * s; fy += dy * s;
                 if (densOn) {
                   const c = Math.min(1, (rmax - d) / edgeD); // soft membership, see DENSITY_EDGE_BAND
-                  rho += c; ux += dx * invd * c; uy += dy * invd * c;
+                  rho += c;
+                  // Push p directly away from THIS neighbour. A single mean-direction push cancels at a
+                  // clump's centre and leaves cores intact; per-pair pushes cannot cancel that way.
+                  if (pk > 0) { const w = pk * c * invd; fx -= dx * w; fy -= dy * w; }
                 }
               }
             }
-            if (densOn && rho > dCap) {
-              // excess * (mean unit vector toward neighbours), reversed: points away from the crowd
-              const k = pushK * (rho - dCap) / rho;
-              fx -= ux * k; fy -= uy * k;
-            }
-            const i = order[p];
+            if (densOn) rhoPrev[i] = rho;
             let nvx = vx[i] * damp + fx * strength * dt, nvy = vy[i] * damp + fy * strength * dt;
             if (vCap !== Infinity) {
               const v2 = nvx * nvx + nvy * nvy;
