@@ -923,7 +923,8 @@
       const dStr = Number.isFinite(+wd.densityStrength) ? +wd.densityStrength : 0;
       const densOn = dStr > 0 && Number.isFinite(+wd.densityRadius) && +wd.densityRadius > 0;
       const rd = densOn ? Math.min(+wd.densityRadius, W / 3, H / 3) : 0, rd2 = rd * rd, invRd = densOn ? 1 / rd : 0;
-      // Stick: speed dampener around each particle, same neighbour query. Off (stick 0) leaves qr and the loop untouched.
+      // Stick: speed dampener around each particle, same neighbour query. Like the other Game dev settings it is an
+      // absolute: it damps ALL creatures (no same-instance filter). Off (stick 0) leaves qr and the loop untouched.
       const stk = Number.isFinite(+wd.stick) ? +wd.stick : 0;
       const stkOn = stk > 0 && Number.isFinite(+wd.stickRadius) && +wd.stickRadius > 0;
       const rs = stkOn ? Math.min(+wd.stickRadius, W / 3, H / 3) : 0, rs2 = rs * rs, invRs = stkOn ? 1 / rs : 0;
@@ -985,7 +986,7 @@
                 // pushes neighbours out near the edge where (1 - d/rd) ~ 0, so reusing it made the count collapse
                 // (~0.07 vs 2-4 real neighbours) and stacking vanish at equilibrium. Full weight over the inner half,
                 // linear fade over the outer half: continuous, still 0 at the edge.
-                if (stkOn && d2 < rs2 && (!useInst || si[q] === ip)) { const u = 1 - d * invRs; sw += u * u; } // no stick across instances (like density)
+                if (stkOn && d2 < rs2) { const u = 1 - d * invRs; sw += u * u; } // stick: ANY neighbour inside the radius damps speed (absolute, not per-creature)
                 if (d2 < rd2 && (!useInst || si[q] === ip)) { // no density force across instances
                   const w = dStr * (invd - invRd) * (1 + 0.5 * (ci + sc[q]));
                   fx -= dx * w; fy -= dy * w;

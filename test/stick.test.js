@@ -49,6 +49,30 @@ test('stick: falloff is monotonic - closer = more damping; huge stick*dt stays >
   assert.ok(sim.vx[0] >= 0 && sim.vx[0] < 100);
 });
 
+test('stick: instance mode - a particle is damped by ANY creature inside the radius, not just its own (cross-instance)', () => {
+  const st = defaultState();
+  st.groups = [{ name: 'A', color: '#f00', count: 0, preset: -1, defColor: '#f00' }];
+  st.matrix = [[0]]; st.wheatMatrix = [[0, 0, 0]];
+  Object.assign(st.world, { friction: 0, strength: 0, noMaxSpeed: true, stick: 10, stickRadius: 25 });
+  const sim = new Sim(CONFIG, () => 0.5);
+  sim.enableInstances();
+  sim.setInstances([
+    { groups: [{ name: 'A', color: '#f00' }], matrix: [[0]], wheat: null },
+    { groups: [{ name: 'B', color: '#00f' }], matrix: [[0]], wheat: null },
+  ]);
+  const add = (x, y, vx, vy, inst) => {
+    const i = sim.n++; sim.x[i] = x; sim.y[i] = y; sim.vx[i] = vx; sim.vy[i] = vy;
+    sim.type[i] = 0; sim.inst[i] = inst;
+  };
+  add(500, 500, 80, 0, 0);   // moving, creature A
+  add(505, 500, 0, 0, 1);    // stationary, creature B, inside the radius
+  add(900, 500, 50, 0, 0);   // control: far from everyone
+  sim.step(0.016, st);
+  assert.ok(sim.vx[0] > 0 && sim.vx[0] < 80, 'cross-instance damping applied: ' + sim.vx[0]);
+  assert.equal(sim.vx[1], 0, 'stationary neighbour stays at 0 (no energy gain)');
+  assert.equal(sim.vx[2], 50, 'particle outside any radius untouched');
+});
+
 test('sanitizeState: stick / stickRadius round-trip, clamp, garbage -> defaults', () => {
   const d = defaultState();
   assert.equal(d.world.stick, 0); assert.equal(d.world.stickRadius, 25);
