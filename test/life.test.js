@@ -424,30 +424,30 @@ test('density force wraps across the world seam', () => {
 
 test('density defaults and persistence round-trip; old maxDensity saves drop those fields', () => {
   const d = L.defaultState().world;
-  assert.deepEqual([d.densityRadius, d.densityStrength], [25, 0]);
+  assert.deepEqual([d.densityRadius, d.densityStrength], [30, 0.01]);
   assert.ok(!('maxDensity' in d) && !('noMaxDensity' in d));
   const t = L.sanitizeState(JSON.parse(JSON.stringify({ groups: [{}], matrix: [[0]], world: { densityRadius: 4000, densityStrength: 12345.5 } })));
   assert.deepEqual([t.world.densityRadius, t.world.densityStrength], [4000, 12345.5], 'no ceiling');
   const old = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { radius: 70, friction: 5, strength: 150, maxDensity: 40, noMaxDensity: false } });
-  assert.deepEqual([old.world.densityRadius, old.world.densityStrength], [25, 0]);
+  assert.deepEqual([old.world.densityRadius, old.world.densityStrength], [30, 0.01]);
   assert.ok(!('maxDensity' in old.world) && !('noMaxDensity' in old.world));
   for (const bad of [0.5, -3, 'abc', null, NaN, Infinity, '']) {
     const g = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { densityRadius: bad, densityStrength: bad } });
-    assert.equal(g.world.densityRadius, 25, 'radius ' + bad);
-    assert.equal(g.world.densityStrength, bad === 0.5 ? 0.5 : 0, 'strength ' + bad);
+    assert.equal(g.world.densityRadius, 30, 'radius ' + bad);
+    assert.equal(g.world.densityStrength, bad === 0.5 ? 0.5 : 0.01, 'strength ' + bad);
   }
   assert.equal(L.sanitizeState({ groups: [{}], matrix: [[0]], world: { densityStrength: 0 } }).world.densityStrength, 0);
 });
 
-test('sanitizeState: Max speed defaults to capped at 100; garbage falls back', () => {
+test('sanitizeState: Max speed defaults to NO max (value 100 kept); garbage falls back', () => {
   const s = L.sanitizeState({ groups: [{ name: 'Ember', color: '#ff6b5b', count: 300 }], matrix: [[0.5]], world: { radius: 70, friction: 5, strength: 150 } });
-  assert.equal(s.world.noMaxSpeed, false);
+  assert.equal(s.world.noMaxSpeed, true);
   assert.equal(s.world.maxSpeed, CONFIG.DEFAULT_MAX_SPEED);
   const t = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxSpeed: false, maxSpeed: 50000 } });
   assert.deepEqual([t.world.noMaxSpeed, t.world.maxSpeed], [false, 50000]);
   for (const bad of [0, 0.5, -3, 'abc', null, NaN, Infinity]) {
     const g = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { noMaxSpeed: false, maxSpeed: bad } });
-    assert.deepEqual([g.world.noMaxSpeed, g.world.maxSpeed], [false, CONFIG.DEFAULT_MAX_SPEED], 'garbage: ' + bad);
+    assert.deepEqual([g.world.noMaxSpeed, g.world.maxSpeed], [true, CONFIG.DEFAULT_MAX_SPEED], 'garbage: ' + bad);
   }
 });
 
@@ -509,7 +509,9 @@ test('stress: strong self-attracting blob with a strong density force settles (n
   assert.ok(Math.max(...lateSpread) - Math.min(...lateSpread) < 0.15 * mean, 'late spread steady: ' + lateSpread.join(','));
   // The owner's default caps |v| at 100, so the early peak reads exactly the cap; "settled" means the late
   // peaks sit well below that cap (no boom-reform pulsing back up to it), not a ratio against the clamped peak.
-  assert.ok(Math.max(...lateV) < 0.6 * 100, 'late peak speed well below the 100 cap (no pulsing): ' + lateV.join(',') + ' vs early peak ' + on.peak);
+  // v1.0.22: the shipped default is NO max speed, so the early boom is uncapped; "settled" means the late
+  // peaks stay far below that early boom (no pulsing back up), not a ratio against the clamped peak.
+  assert.ok(Math.max(...lateV) < 0.1 * on.peak, 'late peak speed far below the early boom (no pulsing): ' + lateV.join(',') + ' vs early peak ' + on.peak);
 });
 
 test('simSpeed: sanitizeState round-trip + invalid -> 1; two steps at speed 2 go ~2x one step', () => {

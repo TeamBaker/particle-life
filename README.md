@@ -23,20 +23,29 @@ to share on your LAN). The server is a static file server for `public/` only. Po
 - **Groups**: rename, recolor, set count (0-1000), or remove (deletes the particles and its matrix
   row/column; destructive, undo by resetting). **Add group** appends a group with 200 particles,
   all cross cells 0 and a mildly negative self cell (-0.1).
-- **World**: interaction radius, friction, force strength, **Density radius**, **Density strength** and an
-  optional **Max speed** cap. The World section has two tabs under its heading (visibility only; hidden rows keep
+- **World**: interaction radius, friction, force strength, **Density radius**, **Density strength**, an
+  optional **Max speed** cap, **Stick** + **Stick radius** and **Attraction radius**. The World section has two tabs under its heading (visibility only; hidden rows keep
   their values, keep applying live and keep persisting):
   - **World** (default on every load): Sim speed, Map scale, Particle count multiplier.
-  - **Game dev**: Radius, Friction, Strength, Density radius, Density strength, Max speed.
+  - **Game dev**: Radius, Friction, Strength, Density radius, Density strength, Max speed, Stick, Stick radius, Attraction radius.
   - Density radius / Density strength: plain number inputs with no upper limit (radius min 1, strength min 0).
-    Every pair of particles closer than Density radius pushes apart; Density strength 0 (the shipped
-    default, radius 25) turns the force off, so the default physics is unchanged. It is independent of the
+    Every pair of particles closer than Density radius pushes apart; Density strength 0 turns the force off
+    entirely. The shipped default has it gently ON (strength 0.01, radius 30). It is independent of the
     interaction radius and the matrix. See "Physics" below. A huge radius costs performance by design
     (more neighbour pairs per particle), not a bug; the effective radius tops out at a third of the world
     height (333 units) because the spatial grid needs at least 3 cells per axis.
-  - Max speed has a **no max** checkbox (default unticked = capped at 100) and, like the above, a plain number input
-    with no upper limit; non-numeric or below 1 falls back to the default (capped at 100). Unticking enables the typed value.
+  - Max speed has a **no max** checkbox (default TICKED = no cap; the stored number 100 only takes over when the
+    box is unticked) and, like the above, a plain number input
+    with no upper limit; non-numeric or below 1 falls back to the shipped no-max default (value 100). Unticking enables the typed value.
     Velocity magnitude is clamped to the cap (direction kept); nothing else changes.
+  - Stick + Stick radius (Game dev): every particle damps the SPEED of any other particle within Stick radius,
+    cross-creature and absolute (not per instance, in the lab and the main world). Per pair the speed is
+    multiplied by `exp(-stick * (1 - d/R)^2 * dt)`: never reverses or adds energy, exactly 1 at the edge,
+    stronger the closer; Stick 0 = off (the untouched code path).
+  - Attraction radius (Game dev): a world-level absolute for the influence range of EVERY object field and the
+    wheat field. While > 0 it replaces each object's pinned/material reach and the wheat range (positions,
+    radii and strengths untouched); 0 = off and every field uses its own reach again. Slider 0..200, hold-to-reset,
+    saved like every other world setting.
   - Tap-to-edit (lab only): tapping a creature card in the CREATURES list loads it into the lab, REPLACING the lab's current particles, groups and matrix (no confirm; the old content is discarded). The shape is anchored at the lab centre, each group count = that creature's particle count for the group, and world settings are untouched. Edit normally afterwards; Add creature saves a new entry and leaves the tapped original alone. In Main, cards still drag to place. With a count multiplier other than 1 the lab rescales the loaded counts; keep it at 1 to edit the exact shape.
   - Tapping a creature card also fills the creature-name box with that creature's name, so the next Add creature saves under that name unless you change it.
   - Name collision: Add creature with a name (typed or the auto 'Creature N') already used by a library entry (exact, case-sensitive) does not save; a small dialog asks Replace or Cancel. Replace overwrites that entry in place with the current lab (same id, name and list position, count unchanged; placed main-world copies are untouched). Cancel, outside click or Escape do nothing and the name box keeps its text. Non-colliding names append as before.
@@ -53,11 +62,12 @@ to share on your LAN). The server is a static file server for `public/` only. Po
     at random positions like any other spawn. There is no ceiling: M = 100 on a 300-count group is 30,000 particles, and it will lag.
     The Main world is not affected. A saved value outside 0.01..100 or non-numeric falls back to 1.
 - **Hold to reset**: press and hold ~600 ms without moving on a matrix cell, group count slider, group
-  color swatch, world slider or Density radius / Density strength / Max speed number input to reset it to its default (a fill charges, then flashes). Moving more
+  color swatch, world slider or world number input to reset it to its default (a fill charges, then flashes). Moving more
   than a few pixels cancels the hold and the normal drag takes over. Defaults: matrix cell = the preset's
   value for that pair (user-added groups: cross 0, self -0.1); count = 300 (preset groups) / 200
-  (user-added); color = the preset color / the color the group was created with; Radius 70, Friction 5,
-  Strength 150; Density radius 25, Density strength 0; Sim speed 1; Map scale 1; Particle count multiplier 1; Max speed = capped at 100 ("no max" off).
+  (user-added); color = the preset color / the color the group was created with; Radius 100, Friction 5,
+  Strength 300; Density radius 30, Density strength 0.01; Sim speed 1; Map scale 1; Particle count multiplier 1;
+  Max speed = no max (value 100); Stick 0.5, Stick radius 1; Attraction radius 0; Wheat grow speed 1.
   Name fields and the number boxes beside sliders are not hold targets. Works while paused. On a color swatch a quick click
   still opens the picker; a hold-reset does not.
 - **Sim**: pause/play (space), re-scatter positions, reset to the shipped preset (also clears saved state).
@@ -67,15 +77,15 @@ to share on your LAN). The server is a static file server for `public/` only. Po
 
 Five groups (Ember, Moss, Tide, Dusk, Sol; 300 each) in a cyclic chase ring: each group is
 pulled by its successor (+0.5) and pushed by its predecessor (-0.4), plus self-attraction (+0.5..0.6).
-Radius 70, friction 5, strength 150. Self-attraction makes cells; the chase asymmetry makes the
+Radius 100, friction 5, strength 300. Self-attraction makes cells; the chase asymmetry makes the
 cells crawl, orbit and engulf each other. Within ~15 s it settles into dozens of small cells plus a
-few chasing aggregates; it does not collapse into one blob (largest cluster stays well under 40% of
-particles over 2-minute headless runs on 3 seeds).
+few chasing aggregates; it does not collapse into one blob (long headless runs settle without
+boom-reform pulsing and without a runaway giant cluster).
 
 ## Physics and where the constants live
 
-All constants are in the `CONFIG` block at the top of `public/life.js`; the three user-facing
-physics constants are the World sliders.
+All constants are in the `CONFIG` block at the top of `public/life.js`; the user-facing
+physics constants are the Game dev sliders.
 
 - Force law (`force()` in `life.js`): with `r = distance / radius`, for `r < REPEL_CORE (0.3)` every
   pair repels linearly (-1 at r=0, 0 at r=0.3) regardless of group; beyond that a triangular lobe
@@ -128,3 +138,4 @@ test/life.test.js   node --test
 - **Wheat grid** (Matrix section, under the creature grid): row = colour, columns = Seed / Half / Full. + attracts that colour to that wheat type, - repels
   (same 0.05 grid and popup editor). It is part of the creature: saved with Add creature, copied into placed instances, restored by tap-to-edit.
   It acts only in the Main world (the Lab has no wheat). Force: strength x (1 - d/150), soft core 6, non-solid, scaled by the world Strength like a matrix force.
+  While the Game dev **Attraction radius** is > 0 its value replaces the 150 for every stem; 0 = the normal 150.

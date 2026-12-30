@@ -48,23 +48,26 @@
       stick: { min: 0, max: 50, step: 0.1 }, // speed dampener: rate (1/s) at zero distance; 0 = off
       stickRadius: { min: 1, max: 200, step: 1 }, // reach of each particle's dampening field
       wheatGrow: { min: 0, max: 100, step: 0.1 }, // MAIN world dev setting: wheat growth speed multiplier (0 = frozen)
+      attractionRadius: { min: 0, max: 2000, step: 10 }, // Game dev: global attraction/influence radius for ALL objects + wheat; 0 = off (big fields reachable, no low ceiling)
       // maxSpeed / densityRadius / densityStrength are deliberately NOT here: they are plain typed numbers with no
       // ceiling (see sanitizeState), so a user can set any value they like.
     },
-    // Value Max speed takes when the user first unticks "no max": roughly 3x the typical speed at the
-    // default strength/friction.
+    // Value Max speed takes when the user first unticks "no max" (the shipped default is NO max).
     DEFAULT_MAX_SPEED: 100,
 
     // Density force: every pair closer than densityRadius pushes apart with densityStrength * (1 - d/densityRadius).
     // Strength 0 = off, so the shipped physics is unchanged. Radius is independent of the interaction radius.
     // Stacking: each pair's push is further multiplied by 1 + (count_p + count_q)/2, where count is the particle's soft
     // neighbour count inside the radius (see Sim.step).
-    DEFAULT_DENSITY_RADIUS: 25,
-    DEFAULT_DENSITY_STRENGTH: 0,
+    DEFAULT_DENSITY_RADIUS: 30,
+    DEFAULT_DENSITY_STRENGTH: 0.01,
     // Stick: every particle damps the SPEED of neighbours inside stickRadius. Per pair the speed is multiplied by
     // exp(-stick * (1 - d/R)^2 * dt): in (0,1] (never reverses or adds energy), smooth, exactly 1 at d = R, stronger closer.
     // Pair factors multiply, so the per-particle result is exp(-stick * dt * sum of w). Stick 0 = off (no cost, no change).
-    DEFAULT_STICK: 0, DEFAULT_STICK_RADIUS: 25,
+    DEFAULT_STICK: 0.5, DEFAULT_STICK_RADIUS: 1,
+
+    // Attraction radius: world-level absolute for object/wheat fields (0 = off = each field's own reach).
+    DEFAULT_ATTRACTION_RADIUS: 0,
 
     // Static objects: solid discs that never move. Range = global influence range of every object's attract/repel field.
     DEFAULT_OBJECT_RANGE: 150,
@@ -136,11 +139,12 @@
     return {
       groups, matrix,
       world: {
-        radius: 70, friction: 5, strength: 150,
-        maxSpeed: CONFIG.DEFAULT_MAX_SPEED, noMaxSpeed: false, // owner default (screenshot 2026-12-29): capped at 100
+        radius: 100, friction: 5, strength: 300,
+        maxSpeed: CONFIG.DEFAULT_MAX_SPEED, noMaxSpeed: true, // owner default (screenshot 2026-12-29): NO max speed
         densityRadius: CONFIG.DEFAULT_DENSITY_RADIUS, densityStrength: CONFIG.DEFAULT_DENSITY_STRENGTH,
         simSpeed: 1, mapScale: 1, countMult: 1, wheatGrow: 1,
         stick: CONFIG.DEFAULT_STICK, stickRadius: CONFIG.DEFAULT_STICK_RADIUS,
+        attractionRadius: CONFIG.DEFAULT_ATTRACTION_RADIUS, // global override for ALL object + wheat fields; 0 = off
       },
       wheatMatrix: matrix.map(() => [0, 0, 0]), // per group: attraction to [seed, half stem, full stem] (+ attracts); the creature's 2nd forces grid
       wheat: [], // main-world wheat objects [{x, y, p}] (p = growth progress 0..2)
@@ -569,6 +573,7 @@
           radius: pick('radius'), friction: pick('friction'), strength: pick('strength'),
           maxSpeed, noMaxSpeed, densityRadius: num('densityRadius', 1), densityStrength: num('densityStrength', 0),
           stick: pickG('stick'), stickRadius: pickG('stickRadius'), simSpeed: pick('simSpeed'), mapScale, countMult: pickIn('countMult'), wheatGrow: pick('wheatGrow'),
+          attractionRadius: pickG('attractionRadius'),
         },
       };
     } catch (e) {
@@ -717,8 +722,10 @@
       this._ox = new Float64Array(0); this._oy = new Float64Array(0); this._orr = new Float64Array(0); this._os = new Float64Array(0); this._orc = new Float64Array(0);
     }
 
-    /** Copies state.objects into flat scratch arrays (no allocation unless capacity must grow). Returns the object count. */
-    _loadObjects(state, G) {
+    /** Copies state.objects into flat scratch arrays (no allocation unless capacity must grow). Returns the object count.
+     *  gA = the world's Attraction radius; while > 0 it replaces EVERY object's effective reach (object pin /
+     *  material reach / default stay stored underneath and take effect again when gA is 0). */
+    _loadObjects(state, G, gA) {
       const objs = state.objects, O = Array.isArray(objs) ? objs.length : 0;
       if (O === 0) return 0;
       if (this._ox.length < O) { this._ox = new Float64Array(O); this._oy = new Float64Array(O); this._orr = new Float64Array(O); this._orc = new Float64Array(O); }
@@ -731,7 +738,8 @@
         const m = state.materials && state.materials[o.mat];
         const s = m && m.strengths;
         const mult = (m && Number.isFinite(+m.strengthMult) ? +m.strengthMult : 1) * (Number.isFinite(+o.strengthMult) ? +o.strengthMult : 1);
-        const rc = o.reach != null && Number.isFinite(+o.reach) && +o.reach >= 1 ? +o.reach
+        const rc = gA > 0 ? gA
+          : o.reach != null && Number.isFinite(+o.reach) && +o.reach >= 1 ? +o.reach
           : m && Number.isFinite(+m.reach) && +m.reach >= 1 ? +m.reach : CONFIG.DEFAULT_OBJECT_RANGE;
         this._orc[k] = rc;
         for (let g = 0; g < G; g++) this._os[k * G + g] = s && Number.isFinite(+s[g]) ? clamp(+s[g], -1, 1) * mult : 0;
@@ -1009,7 +1017,10 @@
       // Static objects. Force: strength * fall along the centre-particle axis (+ pulls toward the centre); fall = 1 for d <= r,
       // 1 - (d-r)/range out to d = r + range (range measured from the EDGE), exactly 0 beyond, in the same units as a matrix force (so it is scaled by the world Strength like one),
       // and NOT multiplied by the density stacking factor. Uses the nearest periodic image of each object.
-      const O = useInst ? 0 : this._loadObjects(state, G); // no objects in the main world
+      // Attraction radius (Game dev): while > 0 it overrides the influence radius of EVERY object field and the
+      // wheat field (absolute, same for all; geometry unchanged). 0 = off = exactly the old behaviour.
+      const gA = state.world && Number.isFinite(+state.world.attractionRadius) ? +state.world.attractionRadius : 0;
+      const O = useInst ? 0 : this._loadObjects(state, G, gA); // no objects in the main world
       const oX = this._ox, oY = this._oy, oR = this._orr, oS = this._os, oC = this._orc;
       if (O > 0) {
         const hw = W / 2, hh = H / 2, k = strength * dt;
@@ -1048,7 +1059,7 @@
       if (wl > 0) {
         if (this._wx.length < wl) { this._wx = new Float64Array(wl); this._wy = new Float64Array(wl); this._wst = new Uint8Array(wl); }
         for (let k = 0; k < wl; k++) { const w = state.wheat[k]; this._wx[k] = +w.x || 0; this._wy[k] = +w.y || 0; this._wst[k] = wheatStage(w); }
-        const hw = W / 2, hh = H / 2, k = strength * dt, rng = cfg.WHEAT_RANGE, core = cfg.WHEAT_CORE, wx = this._wx, wy = this._wy, wst = this._wst, instW = this.instW, instWOff = this.instWOff;
+        const hw = W / 2, hh = H / 2, k = strength * dt, rng = gA > 0 ? gA : cfg.WHEAT_RANGE, core = cfg.WHEAT_CORE, wx = this._wx, wy = this._wy, wst = this._wst, instW = this.instW, instWOff = this.instWOff;
         for (let i = 0; i < n; i++) {
           const base = instWOff[inst[i]] + type[i] * 3;
           let ax = 0, ay = 0;

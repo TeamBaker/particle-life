@@ -75,7 +75,7 @@ test('stick: instance mode - a particle is damped by ANY creature inside the rad
 
 test('sanitizeState: stick / stickRadius round-trip, clamp, garbage -> defaults', () => {
   const d = defaultState();
-  assert.equal(d.world.stick, 0); assert.equal(d.world.stickRadius, 25);
+  assert.equal(d.world.stick, 0.5); assert.equal(d.world.stickRadius, 1);
   const ok = defaultState(); ok.world.stick = 3.5; ok.world.stickRadius = 60;
   const back = sanitizeState(JSON.parse(JSON.stringify(ok)));
   assert.equal(back.world.stick, 3.5); assert.equal(back.world.stickRadius, 60);
@@ -85,8 +85,8 @@ test('sanitizeState: stick / stickRadius round-trip, clamp, garbage -> defaults'
   for (const g of ['abc', null, '', true, NaN, undefined]) {
     const bad = JSON.parse(JSON.stringify(defaultState())); bad.world.stick = g; bad.world.stickRadius = g;
     const e = sanitizeState(bad);
-    assert.equal(e.world.stick, 0, 'garbage ' + g); assert.equal(e.world.stickRadius, 25);
+    assert.equal(e.world.stick, 0.5, 'garbage ' + g); assert.equal(e.world.stickRadius, 1);
   }
   const old = JSON.parse(JSON.stringify(defaultState())); delete old.world.stick; delete old.world.stickRadius;
-  assert.equal(sanitizeState(old).world.stick, 0);
+  assert.equal(sanitizeState(old).world.stick, 0.5);
 });

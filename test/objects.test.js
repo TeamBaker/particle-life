@@ -207,6 +207,41 @@ test('multiplication: strength x material mult x object mult; reach override vs 
   assert.ok(Math.abs(nul - pinned) < 1e-6, 'null follows the material');
 });
 
+test('Attraction radius: while > 0 it overrides EVERY object reach (pinned + material); 0 restores them live', () => {
+  const str = 100, r = 20, d = r + 50; // particle 70 from the centre, 50 from the edge
+  const probe = (mut) => {
+    const s = mkState(str); s.materials[0].strengths = [0.5]; s.materials[0].reach = 200; s.objects[0].radius = r;
+    mut(s);
+    const sim = mkSim(800 + d, 500, 0, 0); sim.step(DT, s);
+    return sim.vx[0] / (str * DT);
+  };
+  // off (0): the material reach 200 governs, same as before the feature existed
+  assert.ok(Math.abs(probe(() => {}) - -0.5 * (1 - 50 / 200)) < 1e-6, 'off = material reach');
+  // on: gA replaces the material reach (factor 1 - 50/100, NOT 1 - 50/200)
+  assert.ok(Math.abs(probe((s) => { s.world.attractionRadius = 100; }) - -0.5 * (1 - 50 / 100)) < 1e-6, 'gA overrides material');
+  // on: gA also beats a PINNED object reach, both widening (40 -> force appears) and narrowing (200 -> force vanishes)
+  assert.ok(Math.abs(probe((s) => { s.world.attractionRadius = 100; s.objects[0].reach = 40; }) - -0.5 * (1 - 50 / 100)) < 1e-6, 'gA beats a pinned reach');
+  assert.equal(probe((s) => { s.world.attractionRadius = 40; }), 0, 'gA smaller than the edge distance kills the field');
+  // live toggle in ONE sim: 40 (beyond reach, nothing) -> 0 (material reach 200 takes effect again)
+  const s = mkState(str); s.materials[0].strengths = [0.5]; s.materials[0].reach = 200; s.objects[0].radius = r;
+  const sim = mkSim(800 + d, 500, 0, 0);
+  s.world.attractionRadius = 40; sim.step(DT, s);
+  assert.equal(sim.vx[0], 0, 'gA 40: beyond reach');
+  s.world.attractionRadius = 0; sim.step(DT, s);
+  assert.ok(Math.abs(sim.vx[0] - -0.5 * (1 - 50 / 200) * str * DT) < 1e-6, 'gA back to 0: material reach restored, vx=' + sim.vx[0]);
+});
+
+test('sanitize: attractionRadius round-trips, clamps 0..2000, garbage -> 0', () => {
+  const mk = (v) => { const s = L.defaultState(); s.world.attractionRadius = v; return L.sanitizeState(JSON.parse(JSON.stringify(s))).world.attractionRadius; };
+  assert.equal(mk(123), 123);
+  assert.equal(mk(500), 500, 'big fields allowed (no low ceiling)');
+  assert.equal(mk(5000), 2000, 'clamped to the max');
+  assert.equal(mk(-5), 0, 'negative clamped to 0');
+  for (const bad of ['abc', null, '', true, NaN, undefined]) assert.equal(mk(bad), 0, 'garbage ' + String(bad));
+  const old = JSON.parse(JSON.stringify(L.defaultState())); delete old.world.attractionRadius;
+  assert.equal(L.sanitizeState(old).world.attractionRadius, 0, 'old saves default to off');
+});
+
 test('live edit: two objects share a material; editing it changes both forces next step (no reload)', () => {
   const s = mkState(100); s.materials[0].strengths = [0.2];
   s.objects.push({ x: 300, y: 500, radius: 40, mat: 0, strengthMult: 1, reach: null });

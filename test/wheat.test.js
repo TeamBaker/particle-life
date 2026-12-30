@@ -80,6 +80,31 @@ test('wheat force: exact magnitude, range cutoff, wrap, and per-instance grids',
   assert.ok(byInst[0] > 0 && byInst[1] === 0, JSON.stringify(byInst));
 });
 
+test('Attraction radius: while > 0 it overrides the wheat field range (widen + narrow); 0 = WHEAT_RANGE again', () => {
+  const dvx = (gA, d) => { // one step from rest, stem d to the right, full-stem cell 1
+    const { st, m } = mainOne(500, 500, [0, 0, 1]);
+    addWheat(st, 500 + d, 500, 2);
+    if (gA !== undefined) st.world.attractionRadius = gA;
+    m.step(1 / 60, st);
+    return m.vx[0];
+  };
+  // widen: d = 200 is beyond WHEAT_RANGE 150 (no force), but inside an overridden 300
+  assert.equal(dvx(undefined, 200), 0, 'beyond WHEAT_RANGE with the override off');
+  assert.ok(Math.abs(dvx(300, 200) - (1 - 200 / 300) * 150 / 60) < 1e-6, 'widened reach pulls, vx=' + dvx(300, 200));
+  // narrow: d = 75 inside both; the factor reads the override (1 - 75/100), not 1 - 75/150
+  assert.ok(Math.abs(dvx(100, 75) - (1 - 75 / 100) * 150 / 60) < 1e-6, 'narrowed reach, vx=' + dvx(100, 75));
+  // exact cutoff at the overridden range: d = gA exactly -> nothing
+  assert.equal(dvx(200, 200), 0, 'exactly at the overridden range: nothing');
+  // live restore in ONE sim: widen pulls, then 0 stops the force (delta back to the WHEAT_RANGE behaviour = 0 here)
+  const { st, m } = mainOne(500, 500, [0, 0, 1]);
+  addWheat(st, 700, 500, 2);
+  st.world.attractionRadius = 300; m.step(1 / 60, st);
+  const pulled = m.vx[0];
+  assert.ok(pulled > 0, 'pulled while overridden');
+  st.world.attractionRadius = 0; m.step(1 / 60, st);
+  assert.equal(m.vx[0], pulled, 'override back to 0: d=200 is beyond WHEAT_RANGE so nothing more');
+});
+
 test('wheat grid is per creature: follows snapshot, instance, lab load, group add/remove, and save/load', () => {
   const { st, sim } = lab1([[100, 100]]);
   addGroup(st); // 2 groups; wheatMatrix grows a row

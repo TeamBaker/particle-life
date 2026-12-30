@@ -211,7 +211,7 @@
       // pointer events, but a hold-reset must still work there.
       holdToReset(host2, host2.querySelector('.hold-fill'), () => {
         state.world[key] = num.value = defaultState().world[key];
-        state.world[flag] = defaultState().world[flag]; sync(); save(); // owner default: capped at 100 (checkbox off)
+        state.world[flag] = defaultState().world[flag]; sync(); save(); // owner default (2026-12-29): NO max speed (checkbox on)
       });
       num.addEventListener('input', () => {
         if (num.value === '' || !Number.isFinite(+num.value) || +num.value < 1) return; // mid-typing, ignore
@@ -237,7 +237,17 @@
         getDefault: () => defaultState().world[key],
       }));
     }
-    // Tag rows by tab (append order above): 0-4 + max speed + stick x2 = Game dev, sim speed / map scale / count mult = World.
+    // Attraction radius: Game-dev-tab slider (same pattern as Stick: an absolute for the whole world, not per object).
+    // While > 0 it overrides the influence radius of EVERY object field and every wheat stem; 0 = off.
+    {
+      const lim = CONFIG.WORLD_LIMITS.attractionRadius;
+      host.appendChild(sliderPair({
+        label: 'Attraction radius', min: lim.min, max: lim.max, step: lim.step, value: state.world.attractionRadius,
+        onInput: (v) => { state.world.attractionRadius = v; save(); },
+        getDefault: () => defaultState().world.attractionRadius,
+      }));
+    }
+    // Tag rows by tab (append order above): 0-4 + max speed + stick x2 + attraction radius = Game dev, sim speed / map scale / count mult = World.
     const rows = [...host.children], worldRows = new Set([5, 6, 7]);
     rows.forEach((r, i) => { r.dataset.wtab = worldRows.has(i) ? 'world' : 'game'; });
     applyWorldTab();
