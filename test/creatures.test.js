@@ -216,3 +216,24 @@ test('replaceCreature: in place, same id/name/position, content = current lab, l
   assert.equal(replaceCreature(st, sim, 9999), null);
   assert.equal(st.creatures.length, 3);
 });
+
+test('lab tap zone: only the left strip of a card hits', () => {
+  const { inLabTapZone } = L;
+  assert.equal(inLabTapZone(5, 200), true);
+  assert.equal(inLabTapZone(60, 200), true);   // 30% = 60 inclusive
+  assert.equal(inLabTapZone(61, 200), false);
+  assert.equal(inLabTapZone(100, 200), false); // middle
+  assert.equal(inLabTapZone(190, 200), false); // right
+  assert.equal(inLabTapZone(-1, 200), false);
+  assert.equal(inLabTapZone(0, 0), false);
+});
+
+test('confirm-then-load: nothing changes until loadCreatureIntoLab runs', () => {
+  const { st, sim } = labWith([[100, 100, 0], [130, 110, 1]]);
+  const c = addCreature(st, sim, 'Blob');
+  const lab2 = labWith([[500, 500, 1]]);
+  lab2.st.creatures = st.creatures;
+  assert.equal(lab2.sim.n, 1); // "tap" outside the zone / Cancel = no call -> lab untouched
+  L.loadCreatureIntoLab(lab2.st, lab2.sim, c); // Replace
+  assert.equal(lab2.sim.n, 2);
+});

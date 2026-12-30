@@ -331,6 +331,9 @@
 
   /** Replaces library entry `id` IN PLACE with a fresh snapshot of the lab (same id, name and array position).
    *  Returns the new entry, or null when the id is unknown or there is nothing to snapshot (library untouched). */
+  // Lab tap-to-edit hit zone: only the left 30% of a library card (x measured from the card's left edge).
+  const LAB_TAP_FRAC = 0.3;
+  function inLabTapZone(x, width) { return width > 0 && x >= 0 && x <= width * LAB_TAP_FRAC; }
   function replaceCreature(state, sim, id) {
     const i = (state.creatures || []).findIndex((c) => c.id === id);
     if (i < 0) return null;
@@ -1110,5 +1113,5 @@
   }
   function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
 
-  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, WHEAT_NAMES, wheatStage, cleanWheatMatrix, addWheat, growWheat, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, WHEAT_NAMES, wheatStage, cleanWheatMatrix, addWheat, growWheat, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, inLabTapZone, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
 });
