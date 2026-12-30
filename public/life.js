@@ -75,7 +75,13 @@
     // Wheat objects (main world): 0 seed, 1 half grown stem, 2 fully grown stem. Growth progress p runs 0..2 and each
     // stage takes WHEAT_STAGE_SECONDS of sim time at grow speed 1. Their force field on particles reaches WHEAT_RANGE
     // from the stem, with a soft core (WHEAT_CORE) so attracted particles settle on it instead of jittering.
+    // Breaking: a particle inside a stem's collision (hit) circle at speed >= that stage's break speed breaks it.
+    // WHEAT_HIT_RADIUS is the DEFAULT hit radius per stage = the stage's drawn footprint; a per-type value > 0
+    // (Objects tab) overrides it. Break speed 0 = unbreakable. Wheat stays non-solid (the circle is the hit zone only).
     WHEAT_STAGE_SECONDS: 10, MAX_WHEAT: 300, WHEAT_RANGE: 150, WHEAT_CORE: 6,
+    WHEAT_HIT_RADIUS: [5, 22, 74], // seed ellipse ~5, half stem ~22 tall, full stem to the awn tips ~74
+    WHEAT_MIN_SEPARATION: 150, // respawn spots keep ~a couple of collision radii from every existing stem
+    WHEAT_SPOT_TRIES: 200, // random tries per respawn spot before giving up (then fewer seeds spawn)
     MAX_MATERIALS: 24,
     DEFAULT_MATERIAL_COLOR: '#9aa4b2',
 
@@ -148,6 +154,12 @@
       },
       wheatMatrix: matrix.map(() => [0, 0, 0]), // per group: attraction to [seed, half stem, full stem] (+ attracts); the creature's 2nd forces grid
       wheat: [], // main-world wheat objects [{x, y, p}] (p = growth progress 0..2)
+      wheatBroken: 0, // fully grown wheat stems broken so far (ever-increasing HUD counter; only stage-2 breaks count)
+      // Per object type (today exactly the three wheat stages; rows are generated from the type list):
+      // attractionRadius = that type's field range (0 = follow the global Attraction radius, then WHEAT_RANGE),
+      // collisionRadius = the hit-zone disc (0 = the stage's drawn footprint), breakSpeed = speed needed to
+      // break it (0 = unbreakable). Wheat is still non-solid: the collision circle is the hit zone only.
+      objectStats: WHEAT_NAMES.map(() => ({ attractionRadius: 0, collisionRadius: 0, breakSpeed: 0 })),
       // materials own the attraction stats; objects just point at one (mat) and may scale / override reach.
       materials: [], // [{color, strengths: [one per group, -1..1 on the 0.05 grid; + attracts], strengthMult, reach}]
       objects: [], // [{x, y, radius, mat, strengthMult, reach (number | null = follow material)}]
@@ -307,6 +319,36 @@
       if (wheatStage(w) !== before) changed++;
     }
     return changed;
+  }
+  /** Per-type object stats, one entry per object type (today the three wheat stages): attractionRadius /
+   *  collisionRadius / breakSpeed, all >= 0 with garbage (null / '' / boolean / negative / non-finite) -> 0.
+   *  0 = off: attraction follows the global Attraction radius then WHEAT_RANGE, collision the stage's drawn
+   *  footprint, break speed 0 = unbreakable. */
+  function cleanObjectStats(raw, n) {
+    return Array.from({ length: n }, (_, t) => {
+      const r = Array.isArray(raw) && raw[t] && typeof raw[t] === 'object' ? raw[t] : {};
+      const num = (v) => (v !== null && v !== '' && v !== undefined && typeof v !== 'boolean' && Number.isFinite(+v) && +v >= 0 ? +v : 0);
+      return { attractionRadius: num(r.attractionRadius), collisionRadius: num(r.collisionRadius), breakSpeed: num(r.breakSpeed) };
+    });
+  }
+  /** Pure spot picker for wheat respawns (the rng decides, so tests can seed it): up to `count` points inside
+   *  the fixed world, each at least WHEAT_MIN_SEPARATION (min-image) from every existing stem and from the
+   *  other picked spots. Returns [{x, y}]; fewer than `count` when the tries budget finds no free spot. */
+  function pickWheatSpots(state, rng, count) {
+    const out = [];
+    if (!state || !Array.isArray(state.wheat) || !(count > 0)) return out;
+    const r = typeof rng === 'function' ? rng : Math.random;
+    const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H, sep = CONFIG.WHEAT_MIN_SEPARATION;
+    const near = (w, x, y) => Math.hypot(wrapDelta(w.x - x, W), wrapDelta(w.y - y, H)) < sep;
+    for (let k = 0; k < count; k++) {
+      let placed = false;
+      for (let t = 0; t < CONFIG.WHEAT_SPOT_TRIES && !placed; t++) {
+        const x = r() * W, y = r() * H;
+        if (!state.wheat.some((w) => near(w, x, y)) && !out.some((s) => near(s, x, y))) { out.push({ x, y }); placed = true; }
+      }
+      if (!placed) break; // no free spot left: spawn what we have rather than bunching stems together
+    }
+    return out;
   }
 
   // ---- creatures (frozen snapshots of the lab) and main-world instances ----
@@ -564,9 +606,12 @@
         y: Number.isFinite(+o.y) && o.y !== null ? clamp(+o.y, 0, CONFIG.WORLD_H) : CONFIG.WORLD_H / 2,
         p: Number.isFinite(+o.p) && o.p !== null ? clamp(+o.p, 0, 2) : 0,
       }));
+      // Broken counter: an ever-increasing non-negative integer; garbage / missing -> 0 (old saves start at 0).
+      const wheatBroken = Number.isFinite(+raw.wheatBroken) && +raw.wheatBroken > 0 ? Math.floor(+raw.wheatBroken) : 0;
       return {
         groups, matrix, materials, objects, wheat, wheatMatrix: cleanWheatMatrix(raw.wheatMatrix, n),
-        mode: raw.mode === 'main' ? 'main' : 'lab',
+        wheatBroken, objectStats: cleanObjectStats(raw.objectStats, WHEAT_NAMES.length),
+        mode: raw.mode === 'main' ? 'main' : raw.mode === 'objects' ? 'objects' : 'lab',
         creatures: cr.creatures, creatureNextId: cr.creatureNextId,
         main: { instances: cr.instances }, mainNextId: cr.mainNextId,
         world: {
@@ -1053,25 +1098,30 @@
 
       // Wheat objects (main world only). Each particle feels every wheat object with the strength of ITS instance's wheat
       // grid cell [local group][stage]: toward the stem when positive, away when negative. Same units as a matrix force
-      // (scaled by the world Strength); fall = 1 at the stem fading linearly to 0 at WHEAT_RANGE, with a soft core so it
+      // (scaled by the world Strength); fall = 1 at the stem fading linearly to 0 at the range, with a soft core so it
       // settles on the stem. Non-solid. Skipped entirely when no grid cell is non-zero or there is no wheat.
+      // Range per stem, specific beats general: the type's own Attraction radius (Objects tab) when > 0, else the
+      // global Attraction radius (gA) when > 0, else CONFIG.WHEAT_RANGE (150).
       const wl = useInst && this._wOn && Array.isArray(state.wheat) ? Math.min(state.wheat.length, cfg.MAX_WHEAT) : 0;
       if (wl > 0) {
         if (this._wx.length < wl) { this._wx = new Float64Array(wl); this._wy = new Float64Array(wl); this._wst = new Uint8Array(wl); }
         for (let k = 0; k < wl; k++) { const w = state.wheat[k]; this._wx[k] = +w.x || 0; this._wy[k] = +w.y || 0; this._wst[k] = wheatStage(w); }
-        const hw = W / 2, hh = H / 2, k = strength * dt, rng = gA > 0 ? gA : cfg.WHEAT_RANGE, core = cfg.WHEAT_CORE, wx = this._wx, wy = this._wy, wst = this._wst, instW = this.instW, instWOff = this.instWOff;
+        const hw = W / 2, hh = H / 2, k = strength * dt, core = cfg.WHEAT_CORE, wx = this._wx, wy = this._wy, wst = this._wst, instW = this.instW, instWOff = this.instWOff;
+        const oStats = state.objectStats || [];
+        const wRng = [0, 1, 2].map((sg) => { const t = oStats[sg]; return t && +t.attractionRadius > 0 ? +t.attractionRadius : gA > 0 ? gA : cfg.WHEAT_RANGE; });
         for (let i = 0; i < n; i++) {
           const base = instWOff[inst[i]] + type[i] * 3;
           let ax = 0, ay = 0;
           for (let o = 0; o < wl; o++) {
             const s = instW[base + wst[o]];
             if (s === 0) continue;
+            const rr = wRng[wst[o]];
             let dx = x[i] - wx[o], dy = y[i] - wy[o];
             if (dx > hw) dx -= W; else if (dx < -hw) dx += W;
             if (dy > hh) dy -= H; else if (dy < -hh) dy += H;
             const d2 = dx * dx + dy * dy;
-            if (d2 >= rng * rng || d2 < 1e-12) continue;
-            const d = Math.sqrt(d2), f = -s * (1 - d / rng) * (d < core ? d / core : 1) / d; // negative: toward the stem when s > 0
+            if (d2 >= rr * rr || d2 < 1e-12) continue;
+            const d = Math.sqrt(d2), f = -s * (1 - d / rr) * (d < core ? d / core : 1) / d; // negative: toward the stem when s > 0
             ax += dx * f; ay += dy * f;
           }
           if (ax !== 0 || ay !== 0) {
@@ -1081,6 +1131,37 @@
               if (v2 > vCap * vCap) { const c = vCap / Math.sqrt(v2); nvx *= c; nvy *= c; }
             }
             vx[i] = nvx; vy[i] = nvy;
+          }
+        }
+      }
+
+      // Wheat breaking (main world only, i.e. instance mode). A particle inside a stem's collision (hit) circle
+      // whose speed coming into the contact is >= that stage's break speed breaks it: the wheat is removed.
+      // Break speed 0 = unbreakable; the circle is the HIT ZONE ONLY - no bounce, wheat stays non-solid.
+      // Fully grown (stage 2): the broken counter bumps and two seeds respawn at random free spots (MAX_WHEAT
+      // respected; spawn as many as fit). Any other stage is simply deleted (no counter, no respawn).
+      if (useInst && Array.isArray(state.wheat) && state.wheat.length) {
+        const hw = W / 2, hh = H / 2, stats = state.objectStats || [], brk = [];
+        for (let o = 0; o < state.wheat.length; o++) {
+          const w = state.wheat[o], stg = wheatStage(w), t = stats[stg];
+          const bs = t && +t.breakSpeed > 0 ? +t.breakSpeed : 0;
+          if (!(bs > 0)) continue; // 0 = unbreakable
+          const hr = t && +t.collisionRadius > 0 ? +t.collisionRadius : cfg.WHEAT_HIT_RADIUS[stg];
+          if (!(hr > 0)) continue;
+          for (let i = 0; i < n; i++) {
+            let dx = x[i] - (+w.x || 0), dy = y[i] - (+w.y || 0);
+            if (dx > hw) dx -= W; else if (dx < -hw) dx += W;
+            if (dy > hh) dy -= H; else if (dy < -hh) dy += H;
+            if (dx * dx + dy * dy <= hr * hr && Math.hypot(vx[i], vy[i]) >= bs) { brk.push(o); break; }
+          }
+        }
+        for (let k = brk.length - 1; k >= 0; k--) { // reverse order so the later indices stay valid while splicing
+          const o = brk[k], stg = wheatStage(state.wheat[o]);
+          state.wheat.splice(o, 1);
+          if (stg === 2) {
+            state.wheatBroken = (Number.isFinite(+state.wheatBroken) ? +state.wheatBroken : 0) + 1;
+            const slots = cfg.MAX_WHEAT - state.wheat.length; // spawn as many as fit; a full map spawns none
+            for (const s of pickWheatSpots(state, this.rng, Math.min(2, Math.max(0, slots)))) addWheat(state, s.x, s.y, 0);
           }
         }
       }
@@ -1140,5 +1221,5 @@
   }
   function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
 
-  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, WHEAT_NAMES, wheatStage, cleanWheatMatrix, addWheat, growWheat, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, inLabTapZone, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, WHEAT_NAMES, wheatStage, cleanWheatMatrix, cleanObjectStats, addWheat, growWheat, pickWheatSpots, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, inLabTapZone, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
 });

@@ -138,4 +138,7 @@ test/life.test.js   node --test
 - **Wheat grid** (Matrix section, under the creature grid): row = colour, columns = Seed / Half / Full. + attracts that colour to that wheat type, - repels
   (same 0.05 grid and popup editor). It is part of the creature: saved with Add creature, copied into placed instances, restored by tap-to-edit.
   It acts only in the Main world (the Lab has no wheat). Force: strength x (1 - d/150), soft core 6, non-solid, scaled by the world Strength like a matrix force.
-  While the Game dev **Attraction radius** is > 0 its value replaces the 150 for every stem; 0 = the normal 150.
+  While the Game dev **Attraction radius** is > 0 its value replaces the 150 for every stem; 0 = the normal 150. A per-type **Attraction radius** set in the Objects tab beats both when > 0 (per-type > global > 150).
+
+- **Objects tab** (third top-level tab, outside Lab/Main): one row per object type — the three wheat stages for now — each with **Attraction radius**, **Collision radius** and **Break speed** (all persisted, live, hold-to-reset; 0 = follow the normal chain / drawn footprint / unbreakable). Each row draws the stem with both circles visualised (red hit disc, dashed blue field ring). Wheat stays non-solid: the collision circle is the hit/break zone only.
+- **Breaking**: a particle inside a stem's collision circle moving at >= that stage's break speed breaks it (any instance's particles, Main world only). Fully grown: the top HUD **Wheat broken** counter +1 and two new seeds spawn at random free spots (kept apart, MAX_WHEAT respected). Seed / half grown: just deleted — no counter, no respawn. The counter persists across reloads; old saves start at 0.

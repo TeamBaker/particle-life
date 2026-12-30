@@ -135,6 +135,10 @@ label.auto .autotag { display: block; }
 /* ---- creatures + main world ---- */
 body.mode-main .lab-only { display: none !important; }
 body:not(.mode-main) .main-only { display: none !important; }
+/* Objects tab: a settings page outside both maps - no canvas world, no lab/main panels */
+body.mode-objects .lab-only, body.mode-objects .main-only, body.mode-objects #sec-creatures { display: none !important; }
+body.mode-objects #world { display: none; }
+body:not(.mode-objects) .objects-only { display: none !important; }
 #tabs, .subtabs { display: flex; gap: 4px; padding: 10px 0 4px; }
 .tab { flex: 1; justify-content: center; }
 .tab.sel { background: #26324a; border-color: var(--accent); color: #fff; }
@@ -152,3 +156,8 @@ body.mode-main #world { cursor: default; }
 .cpop { width: auto; max-width: 280px; }
 .cpop .mpop-title { white-space: normal; }
 .cpop-btns { display: flex; gap: 6px; justify-content: flex-end; }
+
+/* Objects tab: per-type rows (preview canvas + the three editable values) */
+.otype-head { display: flex; align-items: flex-start; gap: 10px; }
+.otype-prev { width: 150px; height: 96px; flex: none; border: 1px solid var(--line); border-radius: 6px; }
+.otype-name { color: var(--text); font-weight: 600; padding-top: 6px; }

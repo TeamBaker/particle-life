@@ -52,6 +52,7 @@
     }));
   }
   const isMain = () => state.mode === 'main';
+  const isObjects = () => state.mode === 'objects';
   // Size of the world on screen: the fixed CONFIG world in Main, the scaled lab world in the lab.
   const worldDims = () => (isMain() ? { w: CONFIG.WORLD_W, h: CONFIG.WORLD_H } : labSize(state));
   let hudMsg = '', hudMsgT = 0;
@@ -263,6 +264,61 @@
       onInput: (v) => { state.world.wheatGrow = v; save(); },
       getDefault: () => defaultState().world.wheatGrow,
     }));
+  }
+
+  // ---- Objects tab: one row per OBJECT TYPE (today exactly the three wheat stages) ----
+  // Rows are generated from the type list so future object types appear automatically. Each row: three persisted,
+  // live, hold-to-reset values (0 = off: attraction follows the global Attraction radius then WHEAT_RANGE;
+  // collision radius the stage's drawn footprint; break speed 0 = unbreakable) plus a preview canvas drawing the
+  // stage's stem with BOTH radii: the collision disc (solid red) and the attraction ring (dashed blue).
+  function buildObjectTypes() {
+    const host = $('#object-types');
+    host.innerHTML = '';
+    WHEAT_NAMES.forEach((nm, stage) => {
+      const t = state.objectStats[stage] || (state.objectStats[stage] = { attractionRadius: 0, collisionRadius: 0, breakSpeed: 0 });
+      const row = document.createElement('div');
+      row.className = 'object otype';
+      row.innerHTML = `<div class="otype-head"><canvas class="otype-prev" width="150" height="96"></canvas><span class="otype-name"></span></div><div class="obj-nums"></div>`;
+      row.querySelector('.otype-name').textContent = nm;
+      const prev = row.querySelector('.otype-prev');
+      const redraw = () => drawTypePreview(prev, stage, t);
+      const nums = row.querySelector('.obj-nums');
+      nums.appendChild(makeNumField('Attraction radius', { min: 0, get: () => t.attractionRadius, put: (v) => { t.attractionRadius = v; redraw(); }, def: () => 0 }).lab);
+      nums.appendChild(makeNumField('Collision radius', { min: 0, get: () => t.collisionRadius, put: (v) => { t.collisionRadius = v; redraw(); }, def: () => 0 }).lab);
+      nums.appendChild(makeNumField('Break speed', { min: 0, get: () => t.breakSpeed, put: (v) => { t.breakSpeed = v; redraw(); }, def: () => 0 }).lab);
+      redraw();
+      host.appendChild(row);
+    });
+  }
+  function drawTypePreview(cv, stage, t) {
+    const g = cv.getContext('2d'), W = cv.width, H = cv.height;
+    const hit = +t.collisionRadius > 0 ? +t.collisionRadius : CONFIG.WHEAT_HIT_RADIUS[stage];
+    const attr = +t.attractionRadius > 0 ? +t.attractionRadius
+      : state.world.attractionRadius > 0 ? state.world.attractionRadius : CONFIG.WHEAT_RANGE;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = '#0d1016'; g.fillRect(0, 0, W, H);
+    // Two labelled panels, each to its own scale: the collision (hit) disc around the real plant on the left,
+    // the attraction ring on the right. One shared scale cannot keep a 5-unit seed readable next to a
+    // 150..2000 field (the ring would fall entirely outside the canvas), so each radius gets a fitted view
+    // and the captions carry the exact numbers. Red solid = hit zone, blue dashed = attraction field.
+    const mid = W / 2 + 2, cy = H - 12;
+    g.strokeStyle = '#2a303c'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(mid + 0.5, 2); g.lineTo(mid + 0.5, H - 2); g.stroke();
+    g.font = '9px ui-monospace, monospace'; g.textAlign = 'center'; g.fillStyle = '#8089a0';
+    const rHit = Math.max(hit, 8), cx1 = (mid - 8) / 2;
+    const scH = Math.min((mid - 10) / (2 * rHit), (H - 22) / (2 * rHit));
+    g.beginPath(); g.arc(cx1, cy, hit * scH, 0, 6.2832); // collision = hit zone (solid red disc)
+    g.fillStyle = 'rgba(240, 85, 85, .15)'; g.fill();
+    g.strokeStyle = 'rgba(240, 85, 85, .85)'; g.lineWidth = 1.2; g.stroke();
+    g.save(); g.translate(cx1, cy); g.scale(scH, scH); drawWheat(g, 0, 0, stage, 1); g.restore();
+    g.fillText('hit ' + hit, cx1, 11);
+    const cx2 = mid + (W - mid) / 2, rAttr = Math.max(attr, 8);
+    const scF = Math.min((W - mid - 10) / (2 * rAttr), (H - 22) / (2 * rAttr));
+    g.beginPath(); g.arc(cx2, cy, attr * scF, 0, 6.2832); // attraction field (dashed blue ring)
+    g.setLineDash([4, 3]); g.strokeStyle = 'rgba(106, 166, 255, .85)'; g.lineWidth = 1; g.stroke(); g.setLineDash([]);
+    g.beginPath(); g.arc(cx2, cy, 1.5, 0, 6.2832); g.fillStyle = 'rgba(106, 166, 255, .9)'; g.fill(); // the stem
+    g.fillText('field ' + attr, cx2, 11);
   }
 
   // World section sub-tabs: visibility only. Rows stay in the DOM, keep values, keep applying live.
@@ -699,7 +755,7 @@
     }
   });
 
-  function buildAll() { buildWorld(); buildMainDev(); buildGroups(); buildMatrix(); buildMaterials(); buildObjects(); updateAddButton(); buildCreatures(); buildInstances(); buildWheatPalette(); applyMode(); }
+  function buildAll() { buildWorld(); buildMainDev(); buildObjectTypes(); buildGroups(); buildMatrix(); buildMaterials(); buildObjects(); updateAddButton(); buildCreatures(); buildInstances(); buildWheatPalette(); applyMode(); }
 
   // ---- rendering --------------------------------------------------------------
   const canvas = $('#world');
@@ -829,19 +885,29 @@
   }, { passive: false });
 
   // ---- main loop --------------------------------------------------------------
-  let last = performance.now(), fpsFrames = 0, fpsT = last, wheatDirty = false, wheatSaveT = last;
+  let last = performance.now(), fpsFrames = 0, fpsT = last, wheatDirty = false, wheatSaveT = last, hudBroken = -1, hudBrokenShown = null;
   function frame(now) {
     requestAnimationFrame(frame);
     const dt = (now - last) / 1000;
     last = now;
-    if (isMain()) {
+    if (isObjects()) {
+      // Objects tab: a settings page outside both maps. Neither world steps or draws, so switching there -
+      // and back - leaves both worlds exactly as they were. The HUD counter stays visible.
+    } else if (isMain()) {
       if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) { simMain.step(dt, state); if (growWheat(state, dt)) wheatDirty = true; } // world constants shared with the lab; instances carry their own matrices
       if (wheatDirty || (state.wheat.length && now - wheatSaveT > 3000)) { wheatDirty = false; wheatSaveT = now; save(); buildInstances(); } // persist growth (stage changes at once, progress every ~3 s)
     } else {
       sim.sync(state.groups, state.world.countMult); // applies count edits (and the lab multiplier) even while paused
       if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) sim.step(dt, state); // Sim clamps dt to [MIN_DT, MAX_DT]
     }
-    draw();
+    if (!isObjects()) draw();
+    // Wheat broken counter (sim bumps state.wheatBroken in the same step as the break): live every frame.
+    // Shown on the Main world and Objects tab (0 included); hidden on the Lab, where no wheat lives.
+    const wb = state.wheatBroken | 0, shown = isMain() || isObjects();
+    if (wb !== hudBroken || shown !== hudBrokenShown) {
+      hudBroken = wb; hudBrokenShown = shown;
+      $('#hud-broken').textContent = shown ? 'Wheat broken: ' + wb : '';
+    }
     fpsFrames++;
     if (now - fpsT >= 500) {
       $('#hud-fps').textContent = Math.round((fpsFrames * 1000) / (now - fpsT)) + ' fps';
@@ -857,18 +923,25 @@
     cancelDrags();
     state.mode = m;
     closePop();
-    if (m === 'main') rebuildMain();
+    // Entering Main rebuilds the instance sim only when it has never been built: otherwise the placed
+    // particles keep their exact positions and velocities, so Objects (and Lab) round-trips resume
+    // precisely where the world left off.
+    if (m === 'main' && simMain.instM.length === 0 && state.main.instances.length) rebuildMain();
+    if (m === 'objects') buildObjectTypes();
     applyMode(); buildCreatures(); save();
   }
   function applyMode() {
+    const objs = isObjects();
     document.body.classList.toggle('mode-main', isMain());
-    $('#tab-lab').classList.toggle('sel', !isMain()); $('#tab-main').classList.toggle('sel', isMain());
-    $('#tab-lab').setAttribute('aria-selected', String(!isMain())); $('#tab-main').setAttribute('aria-selected', String(isMain()));
+    document.body.classList.toggle('mode-objects', objs);
+    const sel = (id, on) => { $(id).classList.toggle('sel', on); $(id).setAttribute('aria-selected', String(on)); };
+    sel('#tab-lab', !isMain() && !objs); sel('#tab-main', isMain()); sel('#tab-objects', objs);
     if (isMain() && simMain.instM.length === 0 && state.main.instances.length) rebuildMain();
     canvas.style.cursor = '';
   }
   $('#tab-lab').addEventListener('click', () => setMode('lab'));
   $('#tab-main').addEventListener('click', () => setMode('main'));
+  $('#tab-objects').addEventListener('click', () => setMode('objects'));
 
   function addCreatureFromUi() {
     const inp = $('#creature-name');
@@ -1113,31 +1186,32 @@
 
   // Wheat objects, drawn in world units with (x, y) at the foot of the plant. Three clearly different looks:
   // seed = a small brown grain on the soil, half grown = a short green stem with two leaves, full = a tall golden stem with a grain ear.
-  function drawWheat(x, y, stage, alpha) {
-    ctx.save();
-    ctx.globalAlpha = alpha; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // g is the target context (the main canvas in the world, a preview canvas in the Objects tab).
+  function drawWheat(g, x, y, stage, alpha) {
+    g.save();
+    g.globalAlpha = alpha; g.lineCap = 'round'; g.lineJoin = 'round';
     if (stage === 0) {
-      ctx.fillStyle = '#8a5a2b'; ctx.strokeStyle = '#3b2412'; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.ellipse(x, y, 5, 3, -0.5, 0, 6.2832); ctx.fill(); ctx.stroke();
-      ctx.strokeStyle = '#c9985a'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(x - 2.5, y + 0.3); ctx.lineTo(x + 2, y - 1.4); ctx.stroke();
+      g.fillStyle = '#8a5a2b'; g.strokeStyle = '#3b2412'; g.lineWidth = 1.5;
+      g.beginPath(); g.ellipse(x, y, 5, 3, -0.5, 0, 6.2832); g.fill(); g.stroke();
+      g.strokeStyle = '#c9985a'; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(x - 2.5, y + 0.3); g.lineTo(x + 2, y - 1.4); g.stroke();
     } else if (stage === 1) {
-      ctx.strokeStyle = '#7cc04a'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y - 22); ctx.stroke();
-      ctx.fillStyle = '#8fd45a'; ctx.strokeStyle = '#3f7d34'; ctx.lineWidth = 1;
-      for (const sd of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x, y - 10); ctx.quadraticCurveTo(x + sd * 12, y - 20, x + sd * 14, y - 8); ctx.quadraticCurveTo(x + sd * 5, y - 12, x, y - 10); ctx.fill(); ctx.stroke(); }
+      g.strokeStyle = '#7cc04a'; g.lineWidth = 3;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x, y - 22); g.stroke();
+      g.fillStyle = '#8fd45a'; g.strokeStyle = '#3f7d34'; g.lineWidth = 1;
+      for (const sd of [-1, 1]) { g.beginPath(); g.moveTo(x, y - 10); g.quadraticCurveTo(x + sd * 12, y - 20, x + sd * 14, y - 8); g.quadraticCurveTo(x + sd * 5, y - 12, x, y - 10); g.fill(); g.stroke(); }
     } else {
-      ctx.strokeStyle = '#c99a2e'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y - 50); ctx.stroke();
-      ctx.fillStyle = '#d8b64a'; ctx.strokeStyle = '#8a6a1c'; ctx.lineWidth = 1;
-      for (const sd of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x, y - 14); ctx.quadraticCurveTo(x + sd * 14, y - 26, x + sd * 16, y - 12); ctx.quadraticCurveTo(x + sd * 6, y - 16, x, y - 14); ctx.fill(); ctx.stroke(); }
-      ctx.fillStyle = '#f0cf5a';
-      for (let k = 0; k < 5; k++) for (const sd of [-1, 1]) { ctx.beginPath(); ctx.ellipse(x + sd * 3.2, y - 56 + k * 5.5 - (sd > 0 ? 2.5 : 0) + 3, 2.2, 4.2, sd * 0.5, 0, 6.2832); ctx.fill(); ctx.stroke(); }
-      ctx.beginPath(); ctx.ellipse(x, y - 60, 2.2, 4.4, 0, 0, 6.2832); ctx.fill(); ctx.stroke();
-      ctx.strokeStyle = '#8a6a1c'; ctx.lineWidth = 0.8;
-      for (let k = 0; k < 4; k++) for (const sd of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x + sd * 3, y - 62 + k * 5.5); ctx.lineTo(x + sd * 7, y - 74 + k * 5.5); ctx.stroke(); }
+      g.strokeStyle = '#c99a2e'; g.lineWidth = 3;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x, y - 50); g.stroke();
+      g.fillStyle = '#d8b64a'; g.strokeStyle = '#8a6a1c'; g.lineWidth = 1;
+      for (const sd of [-1, 1]) { g.beginPath(); g.moveTo(x, y - 14); g.quadraticCurveTo(x + sd * 14, y - 26, x + sd * 16, y - 12); g.quadraticCurveTo(x + sd * 6, y - 16, x, y - 14); g.fill(); g.stroke(); }
+      g.fillStyle = '#f0cf5a';
+      for (let k = 0; k < 5; k++) for (const sd of [-1, 1]) { g.beginPath(); g.ellipse(x + sd * 3.2, y - 56 + k * 5.5 - (sd > 0 ? 2.5 : 0) + 3, 2.2, 4.2, sd * 0.5, 0, 6.2832); g.fill(); g.stroke(); }
+      g.beginPath(); g.ellipse(x, y - 60, 2.2, 4.4, 0, 0, 6.2832); g.fill(); g.stroke();
+      g.strokeStyle = '#8a6a1c'; g.lineWidth = 0.8;
+      for (let k = 0; k < 4; k++) for (const sd of [-1, 1]) { g.beginPath(); g.moveTo(x + sd * 3, y - 62 + k * 5.5); g.lineTo(x + sd * 7, y - 74 + k * 5.5); g.stroke(); }
     }
-    ctx.restore();
+    g.restore();
   }
 
   function drawMain() {
@@ -1163,8 +1237,8 @@
       }
       ctx.fill();
     }
-    for (const w of state.wheat) drawWheat(w.x, w.y, wheatStage(w), 1);
-    if (dropPreview && !dropPreview.c) drawWheat(dropPreview.x, dropPreview.y, dropPreview.wheat, 0.6);
+    for (const w of state.wheat) drawWheat(ctx, w.x, w.y, wheatStage(w), 1);
+    if (dropPreview && !dropPreview.c) drawWheat(ctx, dropPreview.x, dropPreview.y, dropPreview.wheat, 0.6);
     if (dropPreview && dropPreview.c) { // live preview of the creature at the cursor
       const { c, x: px, y: py } = dropPreview;
       ctx.globalAlpha = 0.6;
