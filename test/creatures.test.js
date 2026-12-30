@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const L = require('../public/life.js');
-const { CONFIG, Sim, defaultState, sanitizeState, addCreature, removeCreature, makeInstance } = L;
+const { CONFIG, Sim, defaultState, sanitizeState, addCreature, replaceCreature, removeCreature, makeInstance } = L;
 
 // Lab state with 2 groups: A pulls A strongly (self attract), cross 0.
 function labWith(points) {
@@ -196,4 +196,23 @@ test('loadCreatureIntoLab: shape relative to anchor, counts = histogram, matrix 
     assert.equal(sim.type[i], c.cells[i].t);
   }
   assert.equal(c.cells.length, 3); // library entry untouched
+});
+
+test('replaceCreature: in place, same id/name/position, content = current lab, length unchanged', () => {
+  const { st, sim } = labWith([[100, 100, 0], [130, 110, 1]]);
+  addCreature(st, sim, 'First');
+  const mid = addCreature(st, sim, 'Testy');
+  addCreature(st, sim, 'Last');
+  const ids = st.creatures.map((c) => c.id);
+  sim.n = 3; sim.x[2] = 160; sim.y[2] = 100; sim.vx[2] = 0; sim.vy[2] = 0; sim.type[2] = 1;
+  st.matrix[0][1] = 0.5;
+  const r = replaceCreature(st, sim, mid.id);
+  assert.equal(st.creatures.length, 3);
+  assert.deepEqual(st.creatures.map((c) => c.id), ids);
+  assert.equal(st.creatures[1], r);
+  assert.equal(r.name, 'Testy'); assert.equal(r.id, mid.id);
+  assert.equal(r.cells.length, 3);
+  assert.equal(r.matrix[0][1], 0.5);
+  assert.equal(replaceCreature(st, sim, 9999), null);
+  assert.equal(st.creatures.length, 3);
 });

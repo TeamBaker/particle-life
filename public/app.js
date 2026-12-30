@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, removeCreature, creatureRadius, makeInstance, loadCreatureIntoLab } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, replaceCreature, removeCreature, creatureRadius, makeInstance, loadCreatureIntoLab } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -805,10 +805,36 @@
 
   function addCreatureFromUi() {
     const inp = $('#creature-name');
-    const c = addCreature(state, sim, inp.value.trim() || 'Creature ' + (state.creatureNextId || 1));
+    const name = (inp.value.trim() || 'Creature ' + (state.creatureNextId || 1)).slice(0, 24);
+    const hit = state.creatures.find((c) => c.name === name);
+    if (hit) { askReplaceCreature(hit); return; }
+    const c = addCreature(state, sim, name);
     if (!c) { flash('no particles to save'); hudState(); return; }
     inp.value = '';
     save(); buildCreatures();
+  }
+  // Name collision: small dialog (same pop machinery) - Replace overwrites the entry in place, Cancel/outside/Escape do nothing.
+  function askReplaceCreature(hit) {
+    closePop();
+    const opener = $('#btn-add-creature');
+    const el = document.createElement('div');
+    el.className = 'mpop cpop';
+    el.setAttribute('role', 'dialog');
+    el.innerHTML = '<div class="mpop-head"><span class="mpop-title"></span></div><div class="cpop-btns"><button type="button" class="cpop-replace">Replace</button><button type="button" class="cpop-cancel">Cancel</button></div>';
+    el.querySelector('.mpop-title').textContent = 'A creature named "' + hit.name + '" already exists.';
+    el.querySelector('.cpop-cancel').addEventListener('click', closePop);
+    el.querySelector('.cpop-replace').addEventListener('click', () => {
+      closePop();
+      if (!replaceCreature(state, sim, hit.id)) { flash('no particles to save'); hudState(); return; }
+      $('#creature-name').value = '';
+      save(); buildCreatures();
+    });
+    document.body.appendChild(el);
+    const r = opener.getBoundingClientRect(), pw = el.offsetWidth, ph = el.offsetHeight;
+    el.style.left = clamp(r.left + r.width / 2 - pw / 2, 4, Math.max(4, window.innerWidth - pw - 4)) + 'px';
+    el.style.top = (r.bottom + 6 + ph > window.innerHeight ? Math.max(4, r.top - ph - 6) : r.bottom + 6) + 'px';
+    opener.classList.add('open');
+    pop = { el, opener };
   }
   $('#btn-add-creature').addEventListener('click', addCreatureFromUi);
   $('#creature-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') addCreatureFromUi(); e.stopPropagation(); });
@@ -830,6 +856,7 @@
         if (e.button !== 0 || e.target.closest('.rm')) return;
         if (!isMain()) { // lab: tap = load this creature for editing (replaces the lab's content)
           loadCreatureIntoLab(state, sim, c); save(); buildGroups(); buildMatrix(); buildMaterials(); buildObjects(); updateAddButton();
+          $('#creature-name').value = c.name;
           e.preventDefault(); return;
         }
         startLibraryDrag(c, e); e.preventDefault();

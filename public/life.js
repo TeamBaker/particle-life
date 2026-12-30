@@ -288,6 +288,20 @@
     return c;
   }
 
+  /** Replaces library entry `id` IN PLACE with a fresh snapshot of the lab (same id, name and array position).
+   *  Returns the new entry, or null when the id is unknown or there is nothing to snapshot (library untouched). */
+  function replaceCreature(state, sim, id) {
+    const i = (state.creatures || []).findIndex((c) => c.id === id);
+    if (i < 0) return null;
+    const old = state.creatures[i];
+    const nid = state.creatureNextId;
+    const c = snapshotCreature(state, sim, old.name);
+    if (!c) { state.creatureNextId = nid; return null; }
+    c.id = old.id; c.name = old.name;
+    state.creatures[i] = c;
+    return c;
+  }
+
   /** Loads creature c into the lab, REPLACING the lab's groups, matrix and particles (previous content is discarded).
    *  Cells are anchored at the lab centre (particle 0 there) with torus wrap; each group's count = its cell histogram.
    *  World settings are untouched. Does not call sim.sync. Returns the number of particles loaded. */
@@ -1000,5 +1014,5 @@
   }
   function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
 
-  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
 });

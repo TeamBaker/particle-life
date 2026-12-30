@@ -149,3 +149,6 @@ body:not(.mode-main) .main-only { display: none !important; }
 .rm.sm { padding: 2px 4px; }
 #drag-ghost { position: fixed; z-index: 50; pointer-events: none; border: 2px dashed rgba(255,255,255,.7); background: rgba(255,255,255,.12); border-radius: 50%; transform: translate(-50%, -50%); }
 body.mode-main #world { cursor: default; }
+.cpop { width: auto; max-width: 280px; }
+.cpop .mpop-title { white-space: normal; }
+.cpop-btns { display: flex; gap: 6px; justify-content: flex-end; }
