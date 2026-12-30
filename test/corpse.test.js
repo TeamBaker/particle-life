@@ -1,15 +1,14 @@
 'use strict';
-// Dying wheat (v1.0.25): a broken stem becomes a wheat sprite glued to a heavy physics BALL that
-// falls for WHEAT_FALL_TIME of real frame time, bounces on the world's bottom-edge GROUND (the torus
-// wrap no longer applies to corpses - the ground replaced it), rolls with the ground contact, shoves
-// particles aside via the sim's static-disc response, then quickly shrinks out over WHEAT_SHRINK_TIME
-// and is removed. Corpses are app-side: not wheat (no field, cannot be re-broken), never saved.
-// These tests cover the pure lifecycle/physics helpers, the new Sim.pushParticlesCircle, and the
-// sim-side break records the app spawns corpses from.
+// Dying wheat (v1.0.26): a broken stem becomes a dying body that falls straight down under gravity
+// for WHEAT_CORPSE_TIME of real frame time, toppling slightly in one fixed per-corpse direction
+// (accelerating ease-in) while its sprite fades smoothly to exactly 0 by the deadline - no ground,
+// no bounce, no roll, no walls, no wrap, no particle shoving (corpses are visuals only).
+// These tests cover the pure lifecycle/pose helpers, the sim-side break records the app spawns
+// corpses from, and the removal of the v1.0.25 corpse ball.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const L = require('../public/life.js');
-const { CONFIG, Sim, defaultState, addCreature, makeInstance, addWheat, wheatStage, spawnWheatCorpse, stepWheatCorpses, wheatCorpseScale } = L;
+const { CONFIG, Sim, defaultState, sanitizeState, addCreature, makeInstance, addWheat, wheatStage, spawnWheatCorpse, stepWheatCorpses, corpsePose } = L;
 
 function rng(seed) { // deterministic so failures reproduce (same generator as the other suites)
   return function () {
@@ -35,217 +34,159 @@ function mainOne(px, py, { strength = 0, w = [0, 0, 0], seed = 7 } = {}) {
   m.enableInstances(); m.setInstances(st.main.instances); m.placeInstance(0, st.main.instances[0]);
   return { st, m };
 }
-// Bare sim for the push tests: n particles placed by hand, no stepping.
-function pushSim() {
-  const m = new Sim(CONFIG, () => 0.5);
-  m.n = 0;
-  m.add = (x, y, vx, vy) => { const i = m.n++; m.x[i] = x; m.y[i] = y; m.vx[i] = vx || 0; m.vy[i] = vy || 0; m.type[i] = 0; return i; };
-  return m;
-}
 
-const FALL = CONFIG.WHEAT_FALL_TIME, SHRINK = CONFIG.WHEAT_SHRINK_TIME, H = CONFIG.WORLD_H, W = CONFIG.WORLD_W, G = CONFIG.WHEAT_FALL_GRAVITY;
+const T = CONFIG.WHEAT_CORPSE_TIME, HOLD = CONFIG.WHEAT_CORPSE_FADE_HOLD, TIP = CONFIG.WHEAT_CORPSE_TIP,
+  G = CONFIG.WHEAT_FALL_GRAVITY, H = CONFIG.WORLD_H, W = CONFIG.WORLD_W;
 
-test('constants: fall 3 s, quick ~0.4 s shrink, weighty gravity, ground bounce + friction in range', () => {
-  assert.equal(FALL, 3);
-  assert.ok(SHRINK > 0.3 && SHRINK <= 0.5, 'shrink should be quick (~0.4 s)');
+test('constants: ~1.1 s life, weighty gravity, small tip bound, short full-opacity beat', () => {
+  assert.equal(T, 1.1, 'the whole life is one new snappy constant (old 3 s + 0.4 s are gone)');
   assert.ok(Number.isFinite(G) && G >= 250 && G <= 500,
     'gravity must read as a real, weighty fall (250..500 px/s^2)');
-  assert.ok(CONFIG.WHEAT_GROUND_BOUNCE > 0.1 && CONFIG.WHEAT_GROUND_BOUNCE < 0.6,
-    'restitution ~0.35: a couple of diminishing bounces, then rest');
-  assert.ok(CONFIG.WHEAT_GROUND_FRICTION > 0 && CONFIG.WHEAT_GROUND_FRICTION <= 20,
-    'ground friction decays vx while touching so the ball settles');
+  assert.equal(TIP, 0.6, 'the topple is small: a tip, not a tumble');
+  assert.ok(HOLD > 0 && HOLD < T, 'a short full-opacity beat before the fade-out starts');
 });
 
-test('ball radius: the stage footprint by default, the per-type collision radius when passed', () => {
-  const a = []; spawnWheatCorpse(a, 800, 400, 2);
-  assert.equal(a[0].r, CONFIG.WHEAT_HIT_RADIUS[2], 'stage 2 default = the drawn footprint');
-  const b = []; spawnWheatCorpse(b, 0, 0, 0);
-  assert.equal(b[0].r, CONFIG.WHEAT_HIT_RADIUS[0]);
-  const c = []; spawnWheatCorpse(c, 0, 0, 1, 37);
-  assert.equal(c[0].r, 37, 'explicit radius (the per-type override) wins');
-});
-
-test('fall: starts at rest, accelerates straight down, ~1/2 g t^2 until the ground', () => {
+test('spawn: rest start, fixed per-corpse direction, no ball leftovers', () => {
   const list = [];
-  spawnWheatCorpse(list, 800, 400, 2); // r = WHEAT_HIT_RADIUS[2]
-  const c = list[0], dt = 1 / 60;
+  spawnWheatCorpse(list, 800, 400, 2);
+  const c = list[0];
   assert.equal(c.vy, 0, 'starts at rest');
   assert.equal(c.t, 0, 'fresh timer');
-  let dropped = 0, dFirst = 0, dLast = 0, steps = 0, vyPre = 0;
-  while (c.y + c.r < H && steps < 1000) { // until the first ground contact
-    vyPre = c.vy;
+  assert.equal(c.x, 800); assert.equal(c.y, 400); assert.equal(c.stage, 2);
+  assert.ok(c.dir === 1 || c.dir === -1, 'direction is a sign');
+  assert.ok(!('r' in c) && !('vx' in c) && !('angle' in c), 'no ball radius / vx / roll angle fields');
+  const signs = new Set();
+  for (let k = 0; k < 200; k++) { const a = []; spawnWheatCorpse(a, 0, 0, 0); signs.add(a[0].dir); }
+  assert.ok(signs.has(1) && signs.has(-1), 'both directions occur (random sign per corpse)');
+  const pinL = []; spawnWheatCorpse(pinL, 0, 0, 0, -1);
+  const pinR = []; spawnWheatCorpse(pinR, 0, 0, 0, 1);
+  assert.equal(pinL[0].dir, -1, 'explicit direction wins (test pin)');
+  assert.equal(pinR[0].dir, 1);
+});
+
+test('fall: accelerates straight down, ~1/2 g t^2, no drift', () => {
+  const list = [];
+  spawnWheatCorpse(list, 800, 400, 2, 1);
+  const c = list[0], dt = 1 / 60;
+  let dropped = 0, dFirst = 0, dLast = 0, steps = 0, vy = 0;
+  while (c.t + dt < T - 1e-9) { // across the whole life (removal timing pinned separately)
+    vy = c.vy;
     const before = c.y;
     stepWheatCorpses(list, dt);
     assert.ok(c.y >= before, 'falls downward only');
-    assert.equal(c.x, 800, 'no horizontal drift (vx starts and stays 0)');
+    assert.equal(c.x, 800, 'no horizontal drift');
     const d = c.y - before;
     dropped += d;
-    if (steps < 45) dFirst += d; else dLast += d;
+    if (steps < 30) dFirst += d; else dLast += d;
     steps++;
   }
-  assert.ok(c.y + c.r >= H, 'reached the ground');
   const t = steps * dt, want = 0.5 * G * t * t;
   assert.ok(Math.abs(dropped - want) / want < 0.03, `distance ~ 1/2 g t^2 (got ${dropped.toFixed(1)}, want ${want.toFixed(1)})`);
-  assert.ok(Math.abs(Math.abs(vyPre) - G * t) / (G * t) < 0.02, 'vy ~ g*t at impact (before the bounce reflect)');
+  assert.ok(Math.abs(vy - G * t) < 0.02 * G * t, 'vy ~ g*t at the end of the fall');
   assert.ok(dLast > dFirst * 2, 'accelerating: later half drops clearly farther than the first');
+  assert.equal(list.length, 1, 'still alive through the whole fall');
 });
 
-test('no wrap anymore: the ground replaces the torus - a long fall stops at the bottom edge', () => {
+test('no ground, no wrap: a corpse near the bottom edge falls freely past it (no clamp, no re-entry)', () => {
   const list = [];
-  spawnWheatCorpse(list, 100, H - 5, 2); // spawned inside the ground band: clamps onto the surface at once
-  stepWheatCorpses(list, 1 / 60);
-  assert.equal(list[0].y, H - list[0].r, 'clamped onto the ground, NOT wrapped to the top');
-  const list2 = [];
-  spawnWheatCorpse(list2, 100, 0, 2); // the full height of the world to fall
-  const c = list2[0], dt = 1 / 60;
-  let low = false, wrapped = false;
-  for (let k = 0; k < Math.round(FALL / dt); k++) {
-    stepWheatCorpses(list2, dt);
-    assert.ok(c.y + c.r <= H + 1e-9, 'never below the ground');
-    if (c.y > H / 2) low = true;
-    if (low && c.y < H / 2) wrapped = true;
-  }
-  assert.ok(low, 'fell into the lower half');
-  assert.ok(!wrapped, 'never re-entered at the top: no torus wrap for corpses');
-  assert.ok(c.y + c.r > H - 220, 'still bouncing just above the ground when the physics phase ends');
-  assert.equal(list2[0].x, 100, 'no horizontal drift');
-});
-
-test('ground: bounces with diminishing hops, then settles to rest exactly on the surface', () => {
-  const list = [];
-  spawnWheatCorpse(list, 800, 600, 2); // low enough that several hops fit inside the 3 s
+  spawnWheatCorpse(list, 100, H - 5, 2, 1);
   const c = list[0], dt = 1 / 60;
-  const impacts = [];
-  let prevVy = 0;
-  for (let k = 0; k < Math.round(FALL / dt); k++) {
+  let low = false;
+  for (let k = 0; k < 60; k++) { // one second of falling from just above the bottom edge
     stepWheatCorpses(list, dt);
-    assert.ok(c.y + c.r <= H + 1e-9, 'never below the ground');
-    if (prevVy > 0 && c.vy <= 0) impacts.push(-c.vy); // upward speed right after a bounce (0 = rest cutoff)
-    prevVy = c.vy;
+    if (c.y > H) low = true;
   }
-  assert.ok(impacts.length >= 3, 'several bounces: ' + impacts.length);
-  for (let i = 1; i < impacts.length; i++) assert.ok(impacts[i] < impacts[i - 1], 'each hop slower than the last');
-  assert.equal(c.vy, 0, 'settled: vy exactly 0');
-  assert.equal(c.y, H - c.r, 'resting exactly on the surface');
-  for (let k = 0; k < 30; k++) { // stays at rest for the rest of the physics phase
-    stepWheatCorpses(list, dt);
-    assert.equal(c.y, H - c.r, 'no jitter while resting');
-    assert.equal(c.vy, 0);
-  }
+  assert.ok(low && c.y > H, 'fell freely past the bottom edge: no ground clamp, no bounce, no wrap');
+  assert.equal(c.x, 100, 'no horizontal drift');
 });
 
-test('roll: sprite rotates with the ground contact (angle += vx*dt/r), never while free-falling', () => {
-  const list = [];
-  spawnWheatCorpse(list, 800, 700, 2); // low drop: lands early, several ground-rolling seconds fit in 3 s
-  const c = list[0], dt = 1 / 60, f = CONFIG.WHEAT_GROUND_FRICTION;
-  c.vx = 120; // real breaks start vx = 0 (no spin in the air); the roll machinery must react to vx
-  let touched = false;
-  for (let k = 0; k < Math.round(FALL / dt) - 1; k++) {
-    const a0 = c.angle, v0 = c.vx, x0 = c.x;
-    stepWheatCorpses(list, dt);
-    if (c.y !== H - c.r) { // airborne this frame (mid-fall or mid-hop)
-      assert.equal(c.angle, a0, 'no spin while free-falling');
-      assert.equal(c.vx, v0, 'no air friction, vx coasts');
-    } else { // clamped to the surface this frame: touching
-      touched = true;
-      assert.ok(Math.abs(c.angle - a0 - (v0 / c.r) * dt) < 1e-9, 'angle += vx*dt/r while touching');
-      assert.ok(Math.abs(c.vx - v0 * Math.exp(-f * dt)) < 1e-6, 'ground friction decays vx while touching');
-      assert.ok(c.x >= x0, 'still rolling forward along the ground');
-    }
-  }
-  assert.ok(touched, 'reached the ground within the physics phase');
-  assert.ok(c.angle > 0.3, 'accumulated a visible roll: ' + c.angle.toFixed(3) + ' rad');
-  assert.ok(c.x - 800 > 10, 'the ball actually rolled along the ground');
-});
-
-test('wall clamp: the ball never leaves the world sideways, outward vx is zeroed', () => {
-  const list = [];
-  spawnWheatCorpse(list, 100, 700, 2); // r = 74 > 100 - r... lands early, settles before 3 s
-  const c = list[0], dt = 1 / 60;
-  c.vx = -300;
-  for (let k = 0; k < Math.round(FALL / dt); k++) {
-    stepWheatCorpses(list, dt);
-    assert.ok(c.x >= c.r - 1e-9 && c.x <= W - c.r + 1e-9, 'inside the walls');
-  }
-  assert.equal(c.x, c.r, 'pinned at the left wall');
-  assert.equal(c.vx, 0, 'outward vx zeroed by the clamp');
-  assert.equal(c.y, H - c.r, 'and settled on the ground');
-  assert.equal(c.vy, 0);
-});
-
-test('shrink phase: physics (and the roll) are frozen; only the scale timer runs', () => {
-  const list = [];
-  spawnWheatCorpse(list, 800, 100, 2);
-  const c = list[0], dt = 1 / 60;
-  c.vx = 100;
-  const step = (s) => { for (let k = 0; k < Math.round(s / dt); k++) stepWheatCorpses(list, dt); };
-  step(FALL);
-  const snap = { x: c.x, y: c.y, vx: c.vx, vy: c.vy, angle: c.angle };
-  step(SHRINK / 2);
-  assert.deepEqual({ x: c.x, y: c.y, vx: c.vx, vy: c.vy, angle: c.angle }, snap, 'mid-shrink: nothing moves');
-  step(SHRINK / 2 + dt);
-  assert.equal(list.length, 0, 'gone at the 3.4 s deadline');
-});
-
-test('scale curve: 1 while falling, smooth ease down, exactly 0 at the end', () => {
-  const at = (t) => wheatCorpseScale({ t });
-  assert.equal(at(0), 1, 'scale 1 at birth');
-  assert.equal(at(FALL - 0.001), 1, 'full size for the whole fall');
-  assert.equal(at(FALL), 1, 'still full size at the instant the fall ends');
-  const mid = at(FALL + SHRINK / 2);
-  assert.ok(Math.abs(mid - 0.5) < 1e-9, 'smoothstep midpoint: exactly half size at half shrink');
-  const quarter = at(FALL + SHRINK * 0.25);
-  assert.ok(Math.abs(quarter - (1 - 0.15625)) < 1e-9, 'matches the smoothstep curve (1 - q^2 (3 - 2q))');
-  let prev = 1;
+test('tip: monotone, bounded, accelerating ease-in, direction fixed per corpse', () => {
+  const poseAt = (t, dir) => corpsePose({ t, dir });
+  assert.equal(poseAt(0, 1).rot, 0, 'rot 0 at birth');
+  assert.equal(poseAt(T, 1).rot, TIP, 'reaches the bound exactly at the deadline');
+  let prev = 0;
   for (let q = 0.05; q <= 1.0001; q += 0.05) {
-    const s = at(FALL + SHRINK * q);
-    assert.ok(s <= prev, 'monotone decreasing through the shrink');
-    prev = s;
+    const r = poseAt(T * q, 1).rot;
+    assert.ok(r >= prev, 'monotone increasing');
+    assert.ok(r <= TIP + 1e-12, 'bounded by WHEAT_CORPSE_TIP');
+    prev = r;
   }
-  assert.ok(at(FALL + SHRINK - 1e-6) > 0, 'tiny but not 0 just before the deadline (no snap)');
-  assert.equal(at(FALL + SHRINK), 0, 'exactly 0 at the end of the shrink');
-  assert.equal(at(FALL + SHRINK + 10), 0, 'stays 0 past the deadline');
+  assert.ok(Math.abs(poseAt(T * 0.5, 1).rot - TIP * 0.25) < 1e-12, 'quadratic ease-in: half the time -> a quarter of the tip (matches the fall)');
+  assert.ok(Math.abs(poseAt(T * 0.25, 1).rot - TIP / 16) < 1e-12, 'quarter time -> 1/16 of the tip');
+  assert.ok(poseAt(T * 0.5, -1).rot < 0, 'a negative dir tips the other way');
+  assert.equal(Math.abs(poseAt(T * 0.5, -1).rot), poseAt(T * 0.5, 1).rot, 'symmetric in the direction');
+  // live integration: the direction stays fixed while the corpse topples
+  const list = [];
+  spawnWheatCorpse(list, 800, 400, 2, 1);
+  const dt = 1 / 60;
+  let tipped = 0;
+  for (let k = 0; k < 30; k++) {
+    stepWheatCorpses(list, dt);
+    const r = corpsePose(list[0]).rot;
+    assert.ok(r > tipped, 'topple keeps going in the SAME direction');
+    assert.ok(r <= TIP + 1e-12, 'never past the bound');
+    assert.equal(list[0].dir, 1, 'dir never flips');
+    tipped = r;
+  }
+  assert.ok(tipped > 0.05, 'visibly tipped: ' + tipped.toFixed(3) + ' rad');
 });
 
-test('removal timing: alive at 3 s, alive a hair before 3.4 s, gone right after it', () => {
+test('fade: full opacity for the beat, then smooth monotone to exactly 0 at the deadline', () => {
+  const at = (t) => corpsePose({ t, dir: 1 }).alpha;
+  assert.equal(at(0), 1, 'full opacity at birth');
+  assert.equal(at(HOLD - 1e-9), 1, 'full opacity during the beat');
+  assert.ok(at(HOLD + 0.01) < 1, 'fading starts right after the hold');
+  const mid = at(HOLD + (T - HOLD) / 2);
+  assert.ok(Math.abs(mid - 0.5) < 1e-9, 'smoothstep midpoint: exactly half at mid-fade');
+  let prev = 1;
+  for (let q = 0.01; q <= 1.0001; q += 0.01) {
+    const a = at(HOLD + (T - HOLD) * q);
+    assert.ok(a <= prev, 'monotone decreasing through the fade');
+    assert.ok(a >= 0, 'never negative');
+    prev = a;
+  }
+  assert.ok(at(T - 1e-6) > 0, 'tiny but not 0 just before the deadline (no snap)');
+  assert.equal(at(T), 0, 'exactly 0 at the deadline');
+  assert.equal(at(T + 10), 0, 'stays 0 past the deadline');
+});
+
+test('removal timing: alive just before the deadline, gone within a step after', () => {
   const list = [];
-  spawnWheatCorpse(list, 5, 5);
+  spawnWheatCorpse(list, 5, 5, 2, 1);
   const dt = 0.01;
   const step = (s) => { for (let k = 0; k < Math.round(s / dt); k++) stepWheatCorpses(list, dt); };
-  step(FALL);
-  assert.equal(list.length, 1, 'alive right at the end of the fall');
-  step(SHRINK - dt - 0.001); // t ~ 3.389
-  assert.equal(list.length, 1, 'still present a hair before the deadline');
-  // crossing the deadline removes it within a frame (float-robust): never early, never late
+  step(T - dt - 0.001); // t ~ T - dt
+  assert.equal(list.length, 1, 'still alive a hair before the deadline');
+  assert.ok(corpsePose(list[0]).alpha > 0, 'and still visible');
   let guard = 0;
   while (list.length && guard++ < 10) stepWheatCorpses(list, dt);
-  assert.equal(list.length, 0, 'removed once the timer passes fall + shrink');
-  assert.ok(guard <= 2, 'removal happens within a step or two of the 3.4 s deadline, not earlier');
+  assert.equal(list.length, 0, 'removed once the timer passes WHEAT_CORPSE_TIME');
+  assert.ok(guard <= 2, 'removal happens within a step or two of the deadline, not earlier');
   stepWheatCorpses(list, 10);
   assert.equal(list.length, 0, 'stays gone, no residue');
 });
 
 test('several corpses run independently on their own timers', () => {
   const list = [];
-  spawnWheatCorpse(list, 10, 20, 2);
+  spawnWheatCorpse(list, 10, 20, 2, 1);
   const dt = 0.05;
   const step = (s) => { for (let k = 0; k < Math.round(s / dt); k++) stepWheatCorpses(list, dt); };
-  step(2); // A is 2 s in
-  spawnWheatCorpse(list, 300, 400, 0); // B starts late at (300, 400)
+  step(0.7); // A is 0.7 s in
+  spawnWheatCorpse(list, 300, 400, 0, -1); // B starts late, tips the other way
   assert.equal(list.length, 2);
-  step(1.5); // A 3.5 s (past its 3.4 s deadline), B 1.5 s
+  step(0.5); // A 1.2 s (past the 1.1 s deadline), B 0.5 s
   assert.equal(list.length, 1, 'A finished on time, B untouched');
   assert.equal(list[0].x, 300, 'B keeps its own x');
   assert.ok(list[0].y > 400, 'B kept falling from its own spawn spot');
-  step(1.8); // B 3.3 s
+  step(0.45); // B 0.95 s
   assert.equal(list.length, 1, 'B still finishing its own timer');
-  step(0.2); // B 3.5 s
+  step(0.2); // B 1.15 s
   assert.equal(list.length, 0, 'B finishes on its own schedule');
 });
 
 test('bad dt burns no time: NaN/0/negative frames cannot strand or skip a corpse', () => {
   const list = [];
-  spawnWheatCorpse(list, 0, 0);
+  spawnWheatCorpse(list, 0, 0, 2, 1);
   for (const bad of [NaN, 0, -1 / 60, undefined]) stepWheatCorpses(list, bad);
   assert.equal(list.length, 1, 'corpse still there');
   assert.equal(list[0].t, 0, 'no time burned by invalid dt');
@@ -254,55 +195,50 @@ test('bad dt burns no time: NaN/0/negative frames cannot strand or skip a corpse
   assert.ok(list[0].t > 0, 'a real frame dt advances it again');
 });
 
-// ---- Sim.pushParticlesCircle: the corpse ball shoves particles like a static disc ----
+// ---- the corpse's source and its visual-only contract ----
 
-test('push: inside -> ends on the surface (r + DOT_RADIUS), inward velocity removed, tangential preserved', () => {
-  const m = pushSim(), bx = 800, by = 500, r = 60, Rr = r + CONFIG.DOT_RADIUS;
-  m.add(bx + 30, by, -50, 20); // inside; v has inward (-x) and tangential (+y) parts
-  m.add(bx + 30, by + 30, 0, 40); // inside; purely tangential velocity
-  m.pushParticlesCircle(bx, by, r);
-  const d0 = Math.hypot(m.x[0] - bx, m.y[0] - by);
-  assert.ok(Math.abs(d0 - Rr) < 1e-3, 'on the surface: ' + d0); // f32 positions: ~1e-3 like objects.test.js
-  const ux = (m.x[0] - bx) / d0, uy = (m.y[0] - by) / d0;
-  assert.ok(Math.abs(m.vx[0] * ux + m.vy[0] * uy) < 1e-6, 'inward velocity component removed');
-  assert.ok(Math.abs((m.vx[0] * -uy + m.vy[0] * ux) - 20) < 1e-3, 'tangential component preserved');
-  const d1 = Math.hypot(m.x[1] - bx, m.y[1] - by);
-  assert.ok(Math.abs(d1 - Rr) < 1e-3, 'second particle on the surface too');
-  assert.equal(m.vx[1], 0, 'outward-pointing velocity untouched');
-  assert.equal(m.vy[1], 40, 'purely tangential velocity kept exactly');
+test('break records: a full break records {x, y, stage} in the same step as counter + 2 seeds', () => {
+  const { st, m } = mainOne(600, 500 - 30, { seed: 7 });
+  addWheat(st, 600, 500, 2); // particle 30 below the stem, inside the 60 hit circle
+  st.objectStats[2].breakSpeed = 100; st.objectStats[2].collisionRadius = 60;
+  m.vx[0] = 100;
+  m.step(1 / 60, st);
+  assert.deepEqual(m.broken, [{ x: 600, y: 500, stage: 2 }], 'one record at the break instant');
+  assert.equal(st.wheatBroken, 1, 'counter ticks in the same step');
+  assert.equal(st.wheat.length, 2, 'exactly two seeds spawn in the same step');
 });
 
-test('push: particles outside the disc are untouched (position and velocity bit-identical)', () => {
-  const m = pushSim(), bx = 800, by = 500, r = 60;
-  m.add(bx + 200, by, 10, 10); // far outside
-  m.add(bx + 64, by, -5, 0); // just past r + DOT_RADIUS (63) - outside, not pushed
-  m.pushParticlesCircle(bx, by, r);
-  assert.equal(m.x[0], bx + 200); assert.equal(m.y[0], by);
-  assert.equal(m.vx[0], 10); assert.equal(m.vy[0], 10);
-  assert.equal(m.x[1], bx + 64); assert.equal(m.vx[1], -5, 'boundary respect: outside stays untouched');
-});
-
-test('push: exact overlap resolves deterministically, like the static-disc response', () => {
-  const m = pushSim(), bx = 800, by = 500, Rr = 60 + CONFIG.DOT_RADIUS;
-  m.add(bx, by, 0, 0); // seeded exactly at the ball centre
-  m.pushParticlesCircle(bx, by, 60);
-  assert.equal(m.x[0], bx + Rr, 'pushed to (+x) surface, deterministic');
-  assert.equal(m.y[0], by);
-});
-
-test('push: min-image across the seam, and the displaced particle wraps like any particle', () => {
-  const m = pushSim(), Rr = 60 + CONFIG.DOT_RADIUS;
-  m.add(1590, 500, 0, 0); // 1540 in raw x, but 60 away on the torus from the ball at x=50
-  m.pushParticlesCircle(50, 500, 60);
-  assert.equal(m.x[0], 50 - Rr + W, 'pushed out across the left seam, wrapped back into the world');
-  assert.equal(m.y[0], 500);
-});
-
-test('sim behaviour untouched: a normal step still wraps particles, corpses never enter the sim', () => {
+test('break records: a stage-0 break records too, with no counter and no respawn', () => {
   const { st, m } = mainOne(600, 500, {});
-  m.vx[0] = 3000; // flies far in one step
+  addWheat(st, 600, 500, 0);
+  st.objectStats[0].breakSpeed = 10;
+  m.vx[0] = 10; // sits ON the seed: d = 0, speed 10 >= 10
+  m.step(1 / 60, st);
+  assert.deepEqual(m.broken, [{ x: 600, y: 500, stage: 0 }]);
+  assert.equal(st.wheatBroken, 0, 'no counter for a seed break');
+  assert.equal(st.wheat.length, 0, 'no respawn for a seed break');
+});
+
+test('corpses are visuals only: never enter state/saves, cannot be re-broken, no ball interaction left', () => {
+  const { st, m } = mainOne(600, 500 - 30, { seed: 7 });
+  addWheat(st, 600, 500, 2);
+  st.objectStats[2].breakSpeed = 100; st.objectStats[2].collisionRadius = 60;
+  m.vx[0] = 100;
+  m.step(1 / 60, st);
+  const corpses = []; // what the app would spawn from the record above
+  spawnWheatCorpse(corpses, 600, 500, 2);
+  for (let k = 0; k < 10; k++) { m.step(1 / 60, st); stepWheatCorpses(corpses, 1 / 60); }
+  assert.ok(!('corpses' in st), 'no corpse state in the model');
+  assert.ok(st.wheat.every((w) => wheatStage(w) === 0), 'corpses never enter state.wheat');
+  assert.equal(st.wheatBroken, 1, 'a dying body cannot be re-broken (nothing counts again)');
+  assert.equal(corpses.length, 1, 'the corpse lives out its own timer');
+  assert.equal(m.pushParticlesCircle, undefined, 'the v1.0.25 corpse-ball push is gone from the sim');
+  const back = sanitizeState(JSON.parse(JSON.stringify(st)));
+  assert.ok(!('corpses' in back) && !('corpse' in back), 'sanitize never carries corpse fields');
+  assert.deepEqual(back.wheat, st.wheat, 'saves hold only wheat, never corpses');
+  assert.equal(back.wheatBroken, 1, 'the counter round-trips');
+  // the sim itself is untouched by a dying body: particles wrap as always, nothing shoves them
+  m.vx[0] = 3000;
   m.step(1 / 60, st);
   assert.ok(m.x[0] >= 0 && m.x[0] < W, 'particle still wrapped on the torus');
-  assert.ok(!('corpses' in st), 'no corpse state in the model');
-  assert.equal(m.pushParticlesCircle(800, 500, 74), undefined, 'push is a plain method, no return contract');
 });

@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, replaceCreature, removeCreature, creatureRadius, makeInstance, inLabTapZone, loadCreatureIntoLab, WHEAT_NAMES, wheatStage, addWheat, growWheat, spawnWheatCorpse, stepWheatCorpses, wheatCorpseScale, projectMain, unprojectMain } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, replaceCreature, removeCreature, creatureRadius, makeInstance, inLabTapZone, loadCreatureIntoLab, WHEAT_NAMES, wheatStage, addWheat, growWheat, spawnWheatCorpse, stepWheatCorpses, corpsePose, projectMain, unprojectMain } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -901,18 +901,15 @@
     syncObjInputs(i); save();
   }, { passive: false });
 
-  // ---- dying wheat (broken stems): app-side corpses = a sprite glued to a physics ball ----
+  // ---- dying wheat (broken stems): app-side corpses = a falling, toppling, fading visual ----
   // A corpse is purely a visual: it is not wheat (no attraction field, cannot be re-broken), it is
   // never saved (a reload mid-fall simply loses it), and its timer runs on real frame dt in EVERY
-  // mode, so it always finishes and vanishes on schedule - never stranded half-shrunken. The ball's
-  // radius is the stage's effective collision radius (per-type override else the drawn footprint) -
-  // the same disc that defined the hit zone; it bounces on the world's bottom-edge ground and shoves
-  // particles aside via the sim's static-disc response (pushParticlesCircle).
+  // mode, so it always finishes and vanishes on schedule - never stranded half-faded. Particles
+  // never interact with a dying stem: corpses are visuals only.
   const corpses = [];
   function spawnCorpsesFrom(simM) { // consume the sim's per-step break records (spawn at the break instant)
     for (const b of simM.broken || []) {
-      const t = state.objectStats && state.objectStats[b.stage];
-      spawnWheatCorpse(corpses, b.x, b.y, b.stage, t && +t.collisionRadius > 0 ? +t.collisionRadius : CONFIG.WHEAT_HIT_RADIUS[b.stage]);
+      spawnWheatCorpse(corpses, b.x, b.y, b.stage);
     }
     simM.broken.length = 0;
   }
@@ -937,9 +934,6 @@
     // Dying wheat corpses tick on real frame time in EVERY mode (Lab/Objects/backgrounded tab just
     // burns their timers), so a corpse always finishes and disappears on schedule - never stranded.
     if (corpses.length) stepWheatCorpses(corpses, dt);
-    // Each corpse ball shoves particles out of its way with the sim's static-disc response (Main
-    // world only: corpses belong to simMain, and the ball never reacts - one-way push).
-    if (isMain() && corpses.length) for (const c of corpses) simMain.pushParticlesCircle(c.x, c.y, c.r);
     if (!isObjects()) draw();
     // Wheat broken counter (sim bumps state.wheatBroken in the same step as the break): live every frame.
     // Shown on the Main world and Objects tab (0 included); hidden on the Lab, where no wheat lives.
@@ -1323,10 +1317,23 @@
       ctx.restore();
     };
     for (const w of state.wheat) entity(w.x, w.y, () => drawWheat(ctx, 0, 0, wheatStage(w), 1));
-    for (const c of corpses) { // dying wheat: the sprite rides its physics ball, rotated by the roll
-      const s = wheatCorpseScale(c);
-      if (s <= 0) continue;
-      entity(c.x, c.y, () => { ctx.scale(s, s); ctx.rotate(c.angle); drawWheat(ctx, 0, 0, c.stage, 1); });
+    if (corpses.length) { // dying wheat: one clip for the pass, so a dying sprite never paints onto
+      // the black surround - a corpse broken near the bottom edge visibly falls off the plane instead
+      ctx.save();
+      ctx.beginPath();
+      const p0 = projectMain(0, 0), p1 = projectMain(W, 0), p2 = projectMain(W, H), p3 = projectMain(0, H);
+      ctx.moveTo(oxDev + p0.x * k, oyDev + p0.y * k);
+      ctx.lineTo(oxDev + p1.x * k, oyDev + p1.y * k);
+      ctx.lineTo(oxDev + p2.x * k, oyDev + p2.y * k);
+      ctx.lineTo(oxDev + p3.x * k, oyDev + p3.y * k);
+      ctx.closePath();
+      ctx.clip();
+      for (const c of corpses) { // falls straight down, tips in its fixed direction, fades out
+        const pose = corpsePose(c);
+        if (pose.alpha <= 0) continue;
+        entity(c.x, c.y, () => { ctx.rotate(pose.rot); drawWheat(ctx, 0, 0, c.stage, pose.alpha); });
+      }
+      ctx.restore();
     }
     if (dropPreview && !dropPreview.c) entity(dropPreview.x, dropPreview.y, () => drawWheat(ctx, 0, 0, dropPreview.wheat, 0.6));
     if (dropPreview && dropPreview.c) { // live preview of the creature at the cursor (projected like everything else)
