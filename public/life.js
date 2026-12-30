@@ -82,14 +82,26 @@
     WHEAT_HIT_RADIUS: [5, 22, 74], // seed ellipse ~5, half stem ~22 tall, full stem to the awn tips ~74
     WHEAT_MIN_SEPARATION: 150, // respawn spots keep ~a couple of collision radii from every existing stem
     WHEAT_SPOT_TRIES: 200, // random tries per respawn spot before giving up (then fewer seeds spawn)
-    // Dying wheat: when a stem breaks (any stage) the stem leaves the field and becomes a dying body
-    // that falls straight down under WHEAT_FALL_GRAVITY for WHEAT_FALL_TIME seconds of real frame time
-    // (the fall/shrink is a visual, so sim speed and pause do not stretch it), then quickly shrinks to
-    // nothing over WHEAT_SHRINK_TIME and is removed. Corpses are app-side visuals only: not wheat (no
-    // field, cannot be re-broken), never saved, and they wrap on the world torus like particles.
-    WHEAT_FALL_TIME: 3, // seconds a broken stem falls before the shrink-out starts
+    // Dying wheat: when a stem breaks (any stage) the stem leaves the field and becomes a dying body -
+    // a wheat sprite glued to a heavy physics BALL of the stage's effective collision radius - that
+    // falls straight down under WHEAT_FALL_GRAVITY for WHEAT_FALL_TIME seconds of real frame time
+    // (the fall/shrink is a visual, so sim speed and pause do not stretch it), bounces on the world's
+    // bottom-edge GROUND (no torus wrap for corpses: the ground replaced it; particles still wrap),
+    // then quickly shrinks to nothing over WHEAT_SHRINK_TIME and is removed. Corpses are app-side
+    // visuals only: not wheat (no field, cannot be re-broken), never saved.
+    WHEAT_FALL_TIME: 3, // seconds a broken stem is a physics ball before the shrink-out starts
     WHEAT_SHRINK_TIME: 0.4, // seconds the quick shrink-out takes (smooth ease, exactly 0 at the end)
     WHEAT_FALL_GRAVITY: 380, // px/s^2 straight down: reads as a real, weighty fall in the 1600x1000 world
+    WHEAT_GROUND_BOUNCE: 0.35, // corpse-ball restitution on the bottom-edge ground: a couple of diminishing hops, then rest
+    WHEAT_GROUND_FRICTION: 4, // corpse-ball ground friction: exponential vx decay rate (1/s) while touching the ground, so it settles
+
+    // Main-world VIEW (presentation + pointer mapping only; the sim stays 2D): the map is drawn as a
+    // plane leaned back MAIN_TILT degrees from top-down and seen with a mild true perspective - the
+    // far (top) edge renders at MAIN_TILT_DEPTH of the near (bottom) edge's scale (1 = flat, 0.75..0.9
+    // reads as "slight"). projectMain/unprojectMain below are the exact pair; toWorld() unprojects
+    // pointer input through the same functions so drops land exactly under the cursor.
+    MAIN_TILT: 15, // degrees the Main world's plane leans back from top-down (0 = flat like the Lab)
+    MAIN_TILT_DEPTH: 0.8, // far-edge scale as a fraction of the near-edge scale
     MAX_MATERIALS: 24,
     DEFAULT_MATERIAL_COLOR: '#9aa4b2',
 
@@ -360,26 +372,49 @@
   }
 
   // ---- dying wheat (broken stems): app-side corpses, never part of the saved state ----
-  /** Starts a dying body for a just-broken stem at (x, y): at rest, falling straight down for
-   *  WHEAT_FALL_TIME, then shrinking out over WHEAT_SHRINK_TIME. Corpses are visuals only: no
-   *  attraction field, cannot be re-broken (never re-enter state.wheat), never saved. */
-  function spawnWheatCorpse(list, x, y, stage) {
-    list.push({ x, y, stage, vy: 0, t: 0 }); // t = seconds alive, real frame time (not sim time)
+  /** Starts a dying body for a just-broken stem at (x, y): a wheat sprite glued to a heavy physics
+   *  BALL of radius `r` (the stage's effective collision radius: pass the per-type override when
+   *  there is one; omitted -> the stage's WHEAT_HIT_RADIUS footprint). The ball falls straight down
+   *  for WHEAT_FALL_TIME, bounces on the world's bottom-edge ground, then shrinks out over
+   *  WHEAT_SHRINK_TIME. Corpses are visuals only: no attraction field, cannot be re-broken (never
+   *  re-enter state.wheat), never saved. */
+  function spawnWheatCorpse(list, x, y, stage, radius) {
+    const r = Number.isFinite(+radius) && +radius > 0 ? +radius : CONFIG.WHEAT_HIT_RADIUS[stage] || CONFIG.WHEAT_HIT_RADIUS[0];
+    list.push({ x, y, stage, vx: 0, vy: 0, angle: 0, r, t: 0 }); // t = seconds alive, real frame time (not sim time)
   }
-  /** Advances every corpse by real frame dt: the timer runs while falling AND while shrinking, and
-   *  runs in every mode, so a backgrounded tab / mode switch just burns the time - a corpse can never
-   *  strand. Falling is straight down under gravity (no horizontal drift); y wraps on the world torus
-   *  like a particle (no floor: the world wraps). Fully shrunk corpses are removed. Non-positive or
+  /** Advances every corpse by real frame dt. Physics phase (the first WHEAT_FALL_TIME): semi-implicit
+   *  Euler gravity straight down (vx coasts unchanged); the GROUND is the world's bottom edge - when
+   *  y + r would pass it the ball clamps to the surface and reflects vy with WHEAT_GROUND_BOUNCE (hops
+   *  decay to rest; the torus wrap does NOT apply to corpses - the ground replaced it), ground
+   *  friction decays vx while touching, and the sprite rolls with the contact (angle += vx*dt/r).
+   *  x is kept inside the world with a simple wall clamp (a ball off-world would look broken).
+   *  Shrink phase: frozen, only the timer runs. Fully shrunk corpses are removed. Non-positive or
    *  non-finite dt (paused frame, NaN) burns no time. */
   function stepWheatCorpses(list, dt) {
     if (!(typeof dt === 'number' && Number.isFinite(dt) && dt > 0)) return;
+    const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H;
     for (let i = list.length - 1; i >= 0; i--) {
       const c = list[i];
       c.t += dt;
-      if (c.t < CONFIG.WHEAT_FALL_TIME) { // still falling: accelerate straight down, wrap on the torus
+      if (c.t < CONFIG.WHEAT_FALL_TIME) { // physics: fall, bounce on the bottom-edge ground, roll
         c.vy += CONFIG.WHEAT_FALL_GRAVITY * dt;
-        c.y = (c.y + c.vy * dt) % CONFIG.WORLD_H;
-        if (c.y < 0) c.y += CONFIG.WORLD_H;
+        c.y += c.vy * dt;
+        c.x += c.vx * dt;
+        let touching = false;
+        if (c.y + c.r >= H) { // ground = the world's bottom edge (replaces the old torus wrap)
+          c.y = H - c.r;
+          if (c.vy > 0) {
+            c.vy = -c.vy * CONFIG.WHEAT_GROUND_BOUNCE;
+            if (-c.vy < CONFIG.WHEAT_FALL_GRAVITY * dt) c.vy = 0; // hop under a frame of gravity: rest instead of micro-jitter
+          }
+          touching = true;
+        }
+        if (c.x < c.r) { c.x = c.r; if (c.vx < 0) c.vx = 0; } // simple wall clamps, no rebound invented
+        if (c.x > W - c.r) { c.x = W - c.r; if (c.vx > 0) c.vx = 0; }
+        if (touching) {
+          c.angle += (c.vx / c.r) * dt; // rolls with the ground contact (the sprite rotates with the roll)
+          c.vx *= Math.exp(-CONFIG.WHEAT_GROUND_FRICTION * dt); // ground friction settles it
+        }
       }
       if (c.t >= CONFIG.WHEAT_FALL_TIME + CONFIG.WHEAT_SHRINK_TIME) list.splice(i, 1); // fully shrunk: gone
     }
@@ -391,6 +426,36 @@
     if (q <= 0) return 1;
     if (q >= 1) return 0;
     return 1 - q * q * (3 - 2 * q); // smoothstep: 1 -> 0
+  }
+
+  // ---- Main-world view projection (pure presentation; the sim stays 2D) ----
+  // A pinhole camera looking at the world centre with the plane rotated about the horizontal axis
+  // through it by MAIN_TILT: the bottom edge (y = WORLD_H) is nearest (largest scale), the top edge
+  // farthest (MAIN_TILT_DEPTH of the near scale). Real perspective of a plane, so straight world
+  // lines stay straight on screen and compression with depth is smooth and monotone. Units are
+  // normalised so the scale at the world centre is exactly 1; the app letterboxes the projected
+  // bounding box into the canvas exactly like the Lab view.
+  const MAIN_SIN = Math.sin((CONFIG.MAIN_TILT * Math.PI) / 180);
+  const MAIN_COS = Math.cos((CONFIG.MAIN_TILT * Math.PI) / 180);
+  const MAIN_ZC = ((CONFIG.WORLD_H / 2) * MAIN_SIN * (1 + CONFIG.MAIN_TILT_DEPTH)) / (1 - CONFIG.MAIN_TILT_DEPTH); // camera distance: fixes the far/near ratio
+  /** Projects a Main-world point to view units: returns { x, y, s } where (x, y) is measured from the
+   *  projected world centre and s = local view-units-per-world-unit at that depth (used to scale
+   *  radii). Pass `out` to reuse an object (the hot per-particle path does). */
+  function projectMain(x, y, out) {
+    const t = y - CONFIG.WORLD_H / 2; // + toward the near (bottom) edge
+    const z = MAIN_ZC - t * MAIN_SIN; // camera depth: the near edge is closest
+    const s = MAIN_ZC / z;
+    const px = (x - CONFIG.WORLD_W / 2) * s, py = t * MAIN_COS * s;
+    if (out) { out.x = px; out.y = py; out.s = s; return out; }
+    return { x: px, y: py, s };
+  }
+  /** Exact inverse of projectMain (unproject(project(p)) == p to float precision, edges included):
+   *  view units -> world units. toWorld() runs Main-world pointer input through this, so drops and
+   *  drags land exactly under the cursor in the tilted view. */
+  function unprojectMain(sx, sy) {
+    const t = (sy * MAIN_ZC) / (MAIN_COS * MAIN_ZC + sy * MAIN_SIN); // invert v = t*cos*Zc / (Zc - t*sin)
+    const z = MAIN_ZC - t * MAIN_SIN;
+    return { x: (sx * z) / MAIN_ZC + CONFIG.WORLD_W / 2, y: CONFIG.WORLD_H / 2 + t };
   }
 
   // ---- creatures (frozen snapshots of the lab) and main-world instances ----
@@ -995,6 +1060,30 @@
       return best;
     }
 
+    /** Corpse-ball push (the app calls this for each dying-wheat ball every frame, before drawing):
+     *  applies the SAME response the sim's static discs give particles - every particle inside the
+     *  disc of radius `r` + DOT_RADIUS ends exactly on that surface and loses only its INWARD velocity
+     *  component (tangential preserved). One-way: the ball is a heavy body and never reacts. */
+    pushParticlesCircle(x, y, r) {
+      const W = this.cfg.WORLD_W, H = this.cfg.WORLD_H, pr = this.cfg.DOT_RADIUS;
+      const Rr = r + pr, hw = W / 2, hh = H / 2;
+      for (let i = 0; i < this.n; i++) {
+        let dx = this.x[i] - x, dy = this.y[i] - y;
+        if (dx > hw) dx -= W; else if (dx < -hw) dx += W;
+        if (dy > hh) dy -= H; else if (dy < -hh) dy += H;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= Rr * Rr) continue;
+        let d = Math.sqrt(d2), ux, uy;
+        if (d < 1e-9) { ux = 1; uy = 0; } else { ux = dx / d; uy = dy / d; }
+        const vn = this.vx[i] * ux + this.vy[i] * uy;
+        if (vn < 0) { this.vx[i] -= vn * ux; this.vy[i] -= vn * uy; } // inward component only
+        let nx = this.x[i] + (ux * Rr - dx), ny = this.y[i] + (uy * Rr - dy);
+        if (nx < 0) nx += W; else if (nx >= W) nx -= W; // particles wrap on the torus as always
+        if (ny < 0) ny += H; else if (ny >= H) ny -= H;
+        this.x[i] = nx; this.y[i] = ny;
+      }
+    }
+
     /** Advance by frame time dt seconds (clamped). state supplies matrix + world constants. */
     step(dt, state) {
       const cfg = this.cfg;
@@ -1267,5 +1356,5 @@
   }
   function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
 
-  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, WHEAT_NAMES, wheatStage, cleanWheatMatrix, cleanObjectStats, addWheat, growWheat, pickWheatSpots, spawnWheatCorpse, stepWheatCorpses, wheatCorpseScale, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, inLabTapZone, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, WHEAT_NAMES, wheatStage, cleanWheatMatrix, cleanObjectStats, addWheat, growWheat, pickWheatSpots, spawnWheatCorpse, stepWheatCorpses, wheatCorpseScale, projectMain, unprojectMain, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, inLabTapZone, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
 });
