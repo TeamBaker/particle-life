@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, replaceCreature, removeCreature, creatureRadius, makeInstance, loadCreatureIntoLab } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, replaceCreature, removeCreature, creatureRadius, makeInstance, loadCreatureIntoLab, WHEAT_NAMES, wheatStage, addWheat, growWheat } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -233,6 +233,18 @@
     applyWorldTab();
   }
 
+  // Main world dev settings (own section, shown in Main only: the World section above is Lab-only). Wheat grow speed:
+  // stages per WHEAT_STAGE_SECONDS of sim time, 0 = frozen; live while dragging; hold to reset to the default.
+  function buildMainDev() {
+    const host = $('#main-dev-controls'), lim = CONFIG.WORLD_LIMITS.wheatGrow;
+    host.innerHTML = '';
+    host.appendChild(sliderPair({
+      label: 'Wheat grow speed', min: lim.min, max: lim.max, step: lim.step, value: state.world.wheatGrow,
+      onInput: (v) => { state.world.wheatGrow = v; save(); },
+      getDefault: () => defaultState().world.wheatGrow,
+    }));
+  }
+
   // World section sub-tabs: visibility only. Rows stay in the DOM, keep values, keep applying live.
   let worldTab = 'world';
   function applyWorldTab() {
@@ -371,23 +383,22 @@
     sq.firstChild.textContent = (v < -0.004 ? '-' : '') + Math.abs(v).toFixed(2);
     sq.classList.toggle('bright', Math.abs(v) > 0.5);
   }
-  function openPop(sq, a, b) {
+  // Value popup for any grid square: title text plus get/put/getDefault closures (the creature grid and the wheat grid share it).
+  function openPop(sq, title, get, put, getDefault) {
     if (pop && pop.opener === sq) { closePop(); return; }
     closePop();
     const el = document.createElement('div');
     el.className = 'mpop';
     el.setAttribute('role', 'dialog');
-    const ga = state.groups[a], gb = state.groups[b];
     el.innerHTML = '<div class="mpop-head"><span class="mpop-title"></span><b class="mpop-val"></b><button type="button" class="mpop-x" aria-label="Close">' + icon('close') + '</button></div>';
-    el.querySelector('.mpop-title').textContent = `${ga.name} affected by ${gb.name}`;
+    el.querySelector('.mpop-title').textContent = title;
     const valEl = el.querySelector('.mpop-val');
     const showVal = (v) => { valEl.textContent = (v > 0.004 ? '+' : v < -0.004 ? '-' : '') + Math.abs(v).toFixed(2); };
-    showVal(state.matrix[a][b]);
+    showVal(get());
     el.insertBefore(makeValueCell({
-      label: `${ga.name} affected by ${gb.name}`,
-      get: () => state.matrix[a][b],
-      put: (v) => { state.matrix[a][b] = v; paintSq(sq, v); showVal(v); },
-      getDefault: () => defaultCell(state.groups, a, b),
+      label: title, get,
+      put: (v) => { put(v); paintSq(sq, v); showVal(v); },
+      getDefault,
     }), null);
     el.querySelector('.mpop-x').addEventListener('click', closePop);
     document.body.appendChild(el);
@@ -422,11 +433,46 @@
         sq.title = lbl; sq.setAttribute('aria-label', lbl);
         sq.innerHTML = '<span></span>';
         paintSq(sq, state.matrix[a][b]);
-        sq.addEventListener('click', () => openPop(sq, a, b));
+        sq.addEventListener('click', () => openPop(sq, lbl, () => state.matrix[a][b], (v) => { state.matrix[a][b] = v; }, () => defaultCell(state.groups, a, b)));
+        host.appendChild(sq);
+      }
+    }
+    buildWheatMatrix();
+  }
+  // Second forces grid, right below the first: row = this creature's colour (affected), column = a wheat object type
+  // (seed / half grown stem / fully grown stem). +1 pulls the colour toward that object, -1 pushes it away. Stored per
+  // creature (state.wheatMatrix -> snapshot -> placed instance) and only acts in the Main world, where the wheat lives.
+  function buildWheatMatrix() {
+    const host = $('#wheat-matrix'), n = state.groups.length;
+    host.innerHTML = '';
+    if (!n) { host.style.display = 'block'; host.innerHTML = '<div class="empty">Empty.</div>'; return; }
+    host.style.display = 'grid';
+    host.style.gridTemplateColumns = '26px repeat(3, 46px)';
+    host.appendChild(document.createElement('div'));
+    WHEAT_NAMES.forEach((nm, s) => {
+      const h = document.createElement('div');
+      h.className = 'hdr col'; h.title = nm;
+      h.innerHTML = '<span class="sw"></span><span class="nm"></span>';
+      h.firstChild.style.background = WHEAT_COLORS[s];
+      h.lastChild.textContent = ['Seed', 'Half', 'Full'][s];
+      host.appendChild(h);
+    });
+    for (let a = 0; a < n; a++) {
+      host.appendChild(swatch(state.groups[a], false));
+      for (let s = 0; s < 3; s++) {
+        const sq = document.createElement('button');
+        sq.type = 'button';
+        sq.className = 'sq';
+        const lbl = `${state.groups[a].name} affected by ${WHEAT_NAMES[s]}`;
+        sq.title = lbl; sq.setAttribute('aria-label', lbl);
+        sq.innerHTML = '<span></span>';
+        paintSq(sq, state.wheatMatrix[a][s]);
+        sq.addEventListener('click', () => openPop(sq, lbl, () => state.wheatMatrix[a][s], (v) => { state.wheatMatrix[a][s] = v; }, () => 0));
         host.appendChild(sq);
       }
     }
   }
+  const WHEAT_COLORS = ['#8a5a2b', '#7cc04a', '#e2b33c']; // seed / half stem / full stem
   function swatch(g, col) {
     const h = document.createElement('div');
     h.className = 'hdr' + (col ? ' col' : '');
@@ -622,7 +668,7 @@
   });
   $('#btn-reset').addEventListener('click', () => {
     try { localStorage.removeItem(CONFIG.STORAGE_KEY); } catch (e) { /* nothing stored anyway */ }
-    const keep = { creatures: state.creatures, creatureNextId: state.creatureNextId, main: state.main, mainNextId: state.mainNextId };
+    const keep = { creatures: state.creatures, creatureNextId: state.creatureNextId, main: state.main, mainNextId: state.mainNextId, wheat: state.wheat };
     state = Object.assign(defaultState(), keep); // the lab reset must not wipe saved creatures / placed instances
     sim.n = 0; sim.setWorldSize(labSize(state).w, labSize(state).h); sim.sync(state.groups, state.world.countMult); // fresh particles for fresh preset
     buildAll();
@@ -633,7 +679,7 @@
     }
   });
 
-  function buildAll() { buildWorld(); buildGroups(); buildMatrix(); buildMaterials(); buildObjects(); updateAddButton(); buildCreatures(); buildInstances(); applyMode(); }
+  function buildAll() { buildWorld(); buildMainDev(); buildGroups(); buildMatrix(); buildMaterials(); buildObjects(); updateAddButton(); buildCreatures(); buildInstances(); buildWheatPalette(); applyMode(); }
 
   // ---- rendering --------------------------------------------------------------
   const canvas = $('#world');
@@ -763,13 +809,14 @@
   }, { passive: false });
 
   // ---- main loop --------------------------------------------------------------
-  let last = performance.now(), fpsFrames = 0, fpsT = last;
+  let last = performance.now(), fpsFrames = 0, fpsT = last, wheatDirty = false, wheatSaveT = last;
   function frame(now) {
     requestAnimationFrame(frame);
     const dt = (now - last) / 1000;
     last = now;
     if (isMain()) {
-      if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) simMain.step(dt, state); // world constants shared with the lab; instances carry their own matrices
+      if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) { simMain.step(dt, state); if (growWheat(state, dt)) wheatDirty = true; } // world constants shared with the lab; instances carry their own matrices
+      if (wheatDirty || (state.wheat.length && now - wheatSaveT > 3000)) { wheatDirty = false; wheatSaveT = now; save(); buildInstances(); } // persist growth (stage changes at once, progress every ~3 s)
     } else {
       sim.sync(state.groups, state.world.countMult); // applies count edits (and the lab multiplier) even while paused
       if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) sim.step(dt, state); // Sim clamps dt to [MIN_DT, MAX_DT]
@@ -868,7 +915,7 @@
     const host = $('#instances');
     host.innerHTML = '';
     const insts = state.main.instances;
-    if (!insts.length) host.innerHTML = '<div class="empty">Nothing placed.</div>';
+    if (!insts.length && !state.wheat.length) host.innerHTML = '<div class="empty">Nothing placed.</div>';
     insts.forEach((it, k) => {
       const row = document.createElement('div');
       row.className = 'irow';
@@ -881,9 +928,32 @@
       });
       host.appendChild(row);
     });
+    state.wheat.forEach((w, k) => {
+      const row = document.createElement('div');
+      row.className = 'irow';
+      row.innerHTML = `<span class="cn"></span><span class="cc"></span><button type="button" class="rm sm" title="Remove" aria-label="Remove wheat">${icon('close')}</button>`;
+      row.querySelector('.cn').textContent = WHEAT_NAMES[wheatStage(w)];
+      row.querySelector('.cc').textContent = 'wheat';
+      row.querySelector('.rm').addEventListener('click', () => { state.wheat.splice(k, 1); save(); buildInstances(); });
+      host.appendChild(row);
+    });
+  }
+  // Wheat palette (Main): drag a card onto the world to plant that wheat object (same drag as a creature card).
+  function buildWheatPalette() {
+    const host = $('#wheat-palette');
+    host.innerHTML = '';
+    WHEAT_NAMES.forEach((nm, stage) => {
+      const card = document.createElement('div');
+      card.className = 'ccard draggable';
+      card.innerHTML = '<span class="dots"><i></i></span><span class="cn"></span>';
+      card.firstChild.firstChild.style.background = WHEAT_COLORS[stage];
+      card.querySelector('.cn').textContent = nm;
+      card.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; startLibraryDrag(null, e, stage); e.preventDefault(); });
+      host.appendChild(card);
+    });
   }
   $('#btn-clear-main').addEventListener('click', () => {
-    state.main.instances.length = 0; simMain.n = 0; simMain.setInstances([]); refreshPalette();
+    state.main.instances.length = 0; state.wheat.length = 0; simMain.n = 0; simMain.setInstances([]); refreshPalette();
     save(); buildInstances();
   });
 
@@ -895,12 +965,12 @@
     const p = toWorld(e);
     const d = worldDims(); return p.x >= 0 && p.x <= d.w && p.y >= 0 && p.y <= d.h ? p : null;
   }
-  function startLibraryDrag(c, e) {
+  function startLibraryDrag(c, e, wheatStage) { // c = creature, or null with wheatStage (0..2) to plant a wheat object
     cancelDrags();
-    libDrag = { c };
+    libDrag = { c, wheat: c ? -1 : wheatStage };
     ghost = document.createElement('div');
     ghost.id = 'drag-ghost';
-    const d = Math.max(20, creatureRadius(c) * 2 * viewT().sc + 8);
+    const d = c ? Math.max(20, creatureRadius(c) * 2 * viewT().sc + 8) : 24;
     ghost.style.width = ghost.style.height = d + 'px';
     document.body.appendChild(ghost);
     moveLibraryDrag(e);
@@ -912,14 +982,18 @@
     if (!libDrag) return;
     ghost.style.left = e.clientX + 'px'; ghost.style.top = e.clientY + 'px';
     const p = overWorld(e);
-    dropPreview = p ? { c: libDrag.c, x: p.x, y: p.y } : null;
+    dropPreview = p ? { c: libDrag.c, wheat: libDrag.wheat, x: p.x, y: p.y } : null;
     ghost.style.opacity = p ? '0.35' : '1';
   }
   function endLibraryDrag(e) {
     if (!libDrag) return;
-    const p = overWorld(e), c = libDrag.c;
+    const p = overWorld(e), c = libDrag.c, wheatKind = libDrag.wheat;
     cancelDrags();
     if (!p) return; // released elsewhere: cancel
+    if (!c) {
+      if (!addWheat(state, p.x, p.y, wheatKind)) { flash('too much wheat'); hudState(); return; }
+      save(); buildInstances(); return;
+    }
     if (simMain.n + c.cells.length > simMain.x.length) { flash('world is full'); hudState(); return; }
     const inst = makeInstance(state, c, p.x, p.y);
     simMain.setInstances(state.main.instances);
@@ -995,6 +1069,35 @@
     return cv;
   }
 
+  // Wheat objects, drawn in world units with (x, y) at the foot of the plant. Three clearly different looks:
+  // seed = a small brown grain on the soil, half grown = a short green stem with two leaves, full = a tall golden stem with a grain ear.
+  function drawWheat(x, y, stage, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    if (stage === 0) {
+      ctx.fillStyle = '#8a5a2b'; ctx.strokeStyle = '#3b2412'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.ellipse(x, y, 5, 3, -0.5, 0, 6.2832); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = '#c9985a'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x - 2.5, y + 0.3); ctx.lineTo(x + 2, y - 1.4); ctx.stroke();
+    } else if (stage === 1) {
+      ctx.strokeStyle = '#7cc04a'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y - 22); ctx.stroke();
+      ctx.fillStyle = '#8fd45a'; ctx.strokeStyle = '#3f7d34'; ctx.lineWidth = 1;
+      for (const sd of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x, y - 10); ctx.quadraticCurveTo(x + sd * 12, y - 20, x + sd * 14, y - 8); ctx.quadraticCurveTo(x + sd * 5, y - 12, x, y - 10); ctx.fill(); ctx.stroke(); }
+    } else {
+      ctx.strokeStyle = '#c99a2e'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y - 50); ctx.stroke();
+      ctx.fillStyle = '#d8b64a'; ctx.strokeStyle = '#8a6a1c'; ctx.lineWidth = 1;
+      for (const sd of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x, y - 14); ctx.quadraticCurveTo(x + sd * 14, y - 26, x + sd * 16, y - 12); ctx.quadraticCurveTo(x + sd * 6, y - 16, x, y - 14); ctx.fill(); ctx.stroke(); }
+      ctx.fillStyle = '#f0cf5a';
+      for (let k = 0; k < 5; k++) for (const sd of [-1, 1]) { ctx.beginPath(); ctx.ellipse(x + sd * 3.2, y - 56 + k * 5.5 - (sd > 0 ? 2.5 : 0) + 3, 2.2, 4.2, sd * 0.5, 0, 6.2832); ctx.fill(); ctx.stroke(); }
+      ctx.beginPath(); ctx.ellipse(x, y - 60, 2.2, 4.4, 0, 0, 6.2832); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = '#8a6a1c'; ctx.lineWidth = 0.8;
+      for (let k = 0; k < 4; k++) for (const sd of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x + sd * 3, y - 62 + k * 5.5); ctx.lineTo(x + sd * 7, y - 74 + k * 5.5); ctx.stroke(); }
+    }
+    ctx.restore();
+  }
+
   function drawMain() {
     const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1018,7 +1121,9 @@
       }
       ctx.fill();
     }
-    if (dropPreview) { // live preview of the creature at the cursor
+    for (const w of state.wheat) drawWheat(w.x, w.y, wheatStage(w), 1);
+    if (dropPreview && !dropPreview.c) drawWheat(dropPreview.x, dropPreview.y, dropPreview.wheat, 0.6);
+    if (dropPreview && dropPreview.c) { // live preview of the creature at the cursor
       const { c, x: px, y: py } = dropPreview;
       ctx.globalAlpha = 0.6;
       for (const k of c.cells) {

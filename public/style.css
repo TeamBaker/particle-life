@@ -59,8 +59,8 @@ input[type=color]::-moz-color-swatch { border: 0; border-radius: 4px; }
 .empty { color: var(--dim); padding: 8px 0; }
 
 /* matrix */
-#matrix-wrap { overflow-x: auto; padding-bottom: 6px; }
-#matrix { display: grid; gap: 3px; width: max-content; }
+#matrix-wrap, #wheat-wrap { overflow-x: auto; padding-bottom: 6px; }
+#matrix, #wheat-matrix { display: grid; gap: 3px; width: max-content; }
 .hdr { display: flex; align-items: center; justify-content: center; }
 .sw { width: 16px; height: 16px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .25); }
 .cell { position: relative; width: 52px; height: 34px; border-radius: 5px; overflow: hidden; cursor: ew-resize;
@@ -100,7 +100,7 @@ input[type=color]::-moz-color-swatch { border: 0; border-radius: 4px; }
 .obj-cell > span { color: var(--dim); font-size: 11px; max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* matrix grid of squares + popup */
-#matrix { gap: 3px; }
+#matrix, #wheat-matrix { gap: 3px; }
 .hdr.col { flex-direction: column; gap: 2px; font-size: 10px; color: var(--dim); }
 .hdr .nm { max-width: 46px; overflow: hidden; white-space: nowrap; }
 .sq { position: relative; width: 46px; height: 46px; padding: 0; border-radius: 5px; border: 1px solid rgba(255,255,255,.08); cursor: pointer;

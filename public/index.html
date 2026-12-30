@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Particle Life</title>
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <!-- Icon sprite: all icons are inline SVG, no emoji, no external assets. -->
@@ -43,6 +43,17 @@
       <p class="note lab-only">Saves every particle in the lab as a creature (a copy; the lab is untouched).</p>
       <p class="note main-only">Drag a creature onto the world. Drag placed particles to move their creature.</p>
       <div id="creatures"></div>
+    </section>
+
+    <section id="sec-wheat" class="main-only">
+      <h2>Wheat</h2>
+      <p class="note">Drag onto the world. Seeds grow into half grown, then fully grown stems at the Wheat grow speed below.</p>
+      <div id="wheat-palette"></div>
+    </section>
+
+    <section id="sec-main-dev" class="main-only">
+      <h2>Main world dev settings</h2>
+      <div id="main-dev-controls"></div>
     </section>
 
     <section id="sec-instances" class="main-only">
@@ -89,10 +100,12 @@
       <h2>Matrix</h2>
       <p class="note">Row is pulled by column. +1 pull, -1 push. Click a square to edit it.</p>
       <div id="matrix-wrap"><div id="matrix"></div></div>
+      <p class="note">Wheat grid (same creature): row is pulled by the wheat object in the column, in the Main world. +1 pull, -1 push.</p>
+      <div id="wheat-wrap"><div id="wheat-matrix"></div></div>
     </section>
   </aside>
 </div>
-<script src="life.js?v=12"></script>
-<script src="app.js?v=15"></script>
+<script src="life.js?v=13"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>

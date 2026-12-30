@@ -119,3 +119,12 @@ public/life.js      CONFIG, force law, model helpers, spatial hash, Sim (browser
 public/app.js       UI, canvas rendering, persistence
 test/life.test.js   node --test
 ```
+
+## Wheat (Main world)
+- Three wheat objects: **Wheat seed**, **Half grown wheat stem**, **Fully grown wheat stem** (`state.wheat = [{x, y, p}]`, progress `p` 0..2; stage = floor).
+  Drag them from the **Wheat** palette (Main tab) onto the world; remove them from the Instances list or **Clear world**. Placed wheat is saved with the world.
+- **Main world dev settings** (Main tab only; the World section is Lab-only): **Wheat grow speed** 0..100, default 1 (0 = frozen). Each stage takes
+  10 s of sim time at speed 1 (`CONFIG.WHEAT_STAGE_SECONDS`), so a seed is fully grown after 20 s; it scales with Sim speed. Hold the slider to reset to 1.
+- **Wheat grid** (Matrix section, under the creature grid): row = colour, columns = Seed / Half / Full. + attracts that colour to that wheat type, - repels
+  (same 0.05 grid and popup editor). It is part of the creature: saved with Add creature, copied into placed instances, restored by tap-to-edit.
+  It acts only in the Main world (the Lab has no wheat). Force: strength x (1 - d/150), soft core 6, non-solid, scaled by the world Strength like a matrix force.

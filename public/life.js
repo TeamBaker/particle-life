@@ -45,6 +45,7 @@
       simSpeed: { min: 1, max: 100, step: 1 }, // sim steps per frame multiplier; range slider in the UI, applies live while dragging (owner: cap lowered 500 -> 100)
       mapScale: { min: 0.25, max: 4, step: 0.05 }, // LAB only: lab world = WORLD_W*S x WORLD_H*S (the Main world stays fixed)
       countMult: { min: 0.01, max: 100, step: 0.01 }, // LAB only: every group's particle count = max(1, round(base*M)); no ceiling on the result
+      wheatGrow: { min: 0, max: 100, step: 0.1 }, // MAIN world dev setting: wheat growth speed multiplier (0 = frozen)
       // maxSpeed / densityRadius / densityStrength are deliberately NOT here: they are plain typed numbers with no
       // ceiling (see sanitizeState), so a user can set any value they like.
     },
@@ -62,6 +63,10 @@
     // Static objects: solid discs that never move. Range = global influence range of every object's attract/repel field.
     DEFAULT_OBJECT_RANGE: 150,
     DEFAULT_OBJECT_RADIUS: 40,
+    // Wheat objects (main world): 0 seed, 1 half grown stem, 2 fully grown stem. Growth progress p runs 0..2 and each
+    // stage takes WHEAT_STAGE_SECONDS of sim time at grow speed 1. Their force field on particles reaches WHEAT_RANGE
+    // from the stem, with a soft core (WHEAT_CORE) so attracted particles settle on it instead of jittering.
+    WHEAT_STAGE_SECONDS: 10, MAX_WHEAT: 300, WHEAT_RANGE: 150, WHEAT_CORE: 6,
     MAX_MATERIALS: 24,
     DEFAULT_MATERIAL_COLOR: '#9aa4b2',
 
@@ -128,8 +133,10 @@
         radius: 70, friction: 5, strength: 150,
         maxSpeed: CONFIG.DEFAULT_MAX_SPEED, noMaxSpeed: false, // owner default (screenshot 2026-12-29): capped at 100
         densityRadius: CONFIG.DEFAULT_DENSITY_RADIUS, densityStrength: CONFIG.DEFAULT_DENSITY_STRENGTH,
-        simSpeed: 1, mapScale: 1, countMult: 1,
+        simSpeed: 1, mapScale: 1, countMult: 1, wheatGrow: 1,
       },
+      wheatMatrix: matrix.map(() => [0, 0, 0]), // per group: attraction to [seed, half stem, full stem] (+ attracts); the creature's 2nd forces grid
+      wheat: [], // main-world wheat objects [{x, y, p}] (p = growth progress 0..2)
       // materials own the attraction stats; objects just point at one (mat) and may scale / override reach.
       materials: [], // [{color, strengths: [one per group, -1..1 on the 0.05 grid; + attracts], strengthMult, reach}]
       objects: [], // [{x, y, radius, mat, strengthMult, reach (number | null = follow material)}]
@@ -170,6 +177,7 @@
     const row = new Array(n + 1).fill(CONFIG.NEW_GROUP_CROSS);
     row[n] = CONFIG.NEW_GROUP_SELF;
     state.matrix.push(row);
+    if (state.wheatMatrix) state.wheatMatrix.push([0, 0, 0]);
     if (state.materials) for (const m of state.materials) { while (m.strengths.length < n) m.strengths.push(0); m.strengths.push(0); }
     return n;
   }
@@ -180,6 +188,7 @@
     state.groups.splice(idx, 1);
     state.matrix.splice(idx, 1);
     for (const row of state.matrix) row.splice(idx, 1);
+    if (state.wheatMatrix) state.wheatMatrix.splice(idx, 1);
     if (state.materials) for (const m of state.materials) m.strengths.splice(idx, 1);
     return true;
   }
@@ -258,6 +267,37 @@
     return true;
   }
 
+  // ---- wheat (main world) ----
+  const WHEAT_NAMES = ['Wheat seed', 'Half grown wheat stem', 'Fully grown wheat stem'];
+  const wheatStage = (w) => (w.p >= 2 ? 2 : w.p >= 1 ? 1 : 0);
+  /** Wheat grid for n groups: n rows of 3 values on the 0.05 grid; missing/garbage entries are 0. */
+  function cleanWheatMatrix(raw, n) {
+    return Array.from({ length: n }, (_, a) => [0, 1, 2].map((s) => (Array.isArray(raw) && Array.isArray(raw[a]) && raw[a][s] !== null && Number.isFinite(+raw[a][s]) ? quantizeCell(raw[a][s]) : 0)));
+  }
+  /** Places a wheat object at (x, y) at stage 0..2 (seed by default). Returns it, or null at the MAX_WHEAT cap. */
+  function addWheat(state, x, y, stage) {
+    if (!state.wheat) state.wheat = [];
+    if (state.wheat.length >= CONFIG.MAX_WHEAT) return null;
+    const w = { x, y, p: [0, 1, 2].includes(stage) ? stage : 0 };
+    state.wheat.push(w);
+    return w;
+  }
+  /** Grows every wheat object by dt seconds of sim time (clamped like Sim.step) at world.wheatGrow stages per
+   *  WHEAT_STAGE_SECONDS. Grow speed 0 (or invalid) freezes growth. Returns how many objects changed stage. */
+  function growWheat(state, dt) {
+    const speed = state.world ? +state.world.wheatGrow : 0;
+    if (!state.wheat || !(speed > 0) || !Number.isFinite(speed)) return 0;
+    const dp = (speed * clamp(dt, CONFIG.MIN_DT, CONFIG.MAX_DT)) / CONFIG.WHEAT_STAGE_SECONDS;
+    let changed = 0;
+    for (const w of state.wheat) {
+      if (w.p >= 2) continue;
+      const before = wheatStage(w);
+      w.p = Math.min(2, w.p + dp);
+      if (wheatStage(w) !== before) changed++;
+    }
+    return changed;
+  }
+
   // ---- creatures (frozen snapshots of the lab) and main-world instances ----
   const wrapDelta = (d, L) => (d > L / 2 ? d - L : d < -L / 2 ? d + L : d);
 
@@ -278,6 +318,7 @@
       id, name: String(name || 'Creature ' + id).slice(0, 24),
       groups: state.groups.map((g) => ({ name: g.name, color: g.color })),
       matrix: state.matrix.map((r) => r.slice()), cells,
+      wheat: cleanWheatMatrix(state.wheatMatrix, state.groups.length),
     };
   }
 
@@ -311,6 +352,7 @@
     for (const k of c.cells) counts[k.t]++;
     state.groups = c.groups.map((g, i) => ({ name: g.name, color: g.color, count: counts[i], preset: -1, defColor: g.color }));
     state.matrix = c.matrix.map((r) => r.slice());
+    state.wheatMatrix = cleanWheatMatrix(c.wheat, G);
     if (state.materials) for (const m of state.materials) { m.strengths = m.strengths.slice(0, G); while (m.strengths.length < G) m.strengths.push(0); }
     sim._ensureCap(c.cells.length);
     const wrap = (v, L) => { v %= L; return v < 0 ? v + L : v; };
@@ -347,6 +389,7 @@
       id, cid: c.id, name: c.name, x, y,
       groups: c.groups.map((g) => ({ name: g.name, color: g.color })),
       matrix: c.matrix.map((r) => r.slice()),
+      wheat: cleanWheatMatrix(c.wheat, c.groups.length),
       cells: c.cells.map((k) => ({ dx: k.dx, dy: k.dy, t: k.t })),
     };
     state.main.instances.push(inst);
@@ -387,6 +430,7 @@
         return row.map((v) => (Number.isFinite(+v) ? quantizeCell(v) : 0));
       }),
       cells,
+      wheat: cleanWheatMatrix(c.wheat, n),
     };
     if (withPos) {
       out.x = Number.isFinite(+c.x) && c.x !== null ? clamp(+c.x, 0, CONFIG.WORLD_W) : CONFIG.WORLD_W / 2;
@@ -499,15 +543,20 @@
         reach: reachOk(o.reach) ? +o.reach : null,
       }));
       const cr = sanitizeCreatures(raw);
+      const wheat = (Array.isArray(raw.wheat) ? raw.wheat : []).filter((o) => o && typeof o === 'object').slice(0, CONFIG.MAX_WHEAT).map((o) => ({
+        x: Number.isFinite(+o.x) && o.x !== null ? clamp(+o.x, 0, CONFIG.WORLD_W) : CONFIG.WORLD_W / 2,
+        y: Number.isFinite(+o.y) && o.y !== null ? clamp(+o.y, 0, CONFIG.WORLD_H) : CONFIG.WORLD_H / 2,
+        p: Number.isFinite(+o.p) && o.p !== null ? clamp(+o.p, 0, 2) : 0,
+      }));
       return {
-        groups, matrix, materials, objects,
+        groups, matrix, materials, objects, wheat, wheatMatrix: cleanWheatMatrix(raw.wheatMatrix, n),
         mode: raw.mode === 'main' ? 'main' : 'lab',
         creatures: cr.creatures, creatureNextId: cr.creatureNextId,
         main: { instances: cr.instances }, mainNextId: cr.mainNextId,
         world: {
           radius: pick('radius'), friction: pick('friction'), strength: pick('strength'),
           maxSpeed, noMaxSpeed, densityRadius: num('densityRadius', 1), densityStrength: num('densityStrength', 0),
-          simSpeed: pick('simSpeed'), mapScale, countMult: pickIn('countMult'),
+          simSpeed: pick('simSpeed'), mapScale, countMult: pickIn('countMult'), wheatGrow: pick('wheatGrow'),
         },
       };
     } catch (e) {
@@ -646,6 +695,10 @@
       this.instM = new Float64Array(0); // all instance matrices, flattened back to back
       this.instOff = new Int32Array(0); // instance -> offset of its matrix in instM
       this.instG = new Int32Array(0); // instance -> its group count
+      this.instW = new Float64Array(0); // all instance wheat grids (g rows x 3), back to back
+      this.instWOff = new Int32Array(0); // instance -> offset of its wheat grid in instW
+      this._wOn = false; // any non-zero wheat cell anywhere (else the wheat pass is skipped entirely)
+      this._wx = new Float64Array(0); this._wy = new Float64Array(0); this._wst = new Uint8Array(0);
       this.grid = new Grid();
       // Static-object scratch (flat, reused every step; only regrown when the object/group count grows).
       this._oc = 0; this._og = 0;
@@ -769,9 +822,18 @@
       this.instM = new Float64Array(total);
       this.instOff = new Int32Array(instances.length);
       this.instG = new Int32Array(instances.length);
-      let off = 0;
+      this.instW = new Float64Array(instances.reduce((a, it) => a + it.groups.length * 3, 0));
+      this.instWOff = new Int32Array(instances.length);
+      this._wOn = false;
+      let off = 0, woff = 0;
       instances.forEach((it, k) => {
         const g = it.groups.length;
+        this.instWOff[k] = woff;
+        for (let a = 0; a < g; a++) for (let s = 0; s < 3; s++) {
+          const v = it.wheat && it.wheat[a] ? clamp(+it.wheat[a][s] || 0, -1, 1) : 0;
+          this.instW[woff + a * 3 + s] = v; if (v !== 0) this._wOn = true;
+        }
+        woff += g * 3;
         this.instOff[k] = off; this.instG[k] = g;
         for (let a = 0; a < g; a++) for (let b = 0; b < g; b++) this.instM[off + a * g + b] = clamp(+it.matrix[a][b] || 0, -1, 1);
         off += g * g;
@@ -959,6 +1021,40 @@
         }
       }
 
+      // Wheat objects (main world only). Each particle feels every wheat object with the strength of ITS instance's wheat
+      // grid cell [local group][stage]: toward the stem when positive, away when negative. Same units as a matrix force
+      // (scaled by the world Strength); fall = 1 at the stem fading linearly to 0 at WHEAT_RANGE, with a soft core so it
+      // settles on the stem. Non-solid. Skipped entirely when no grid cell is non-zero or there is no wheat.
+      const wl = useInst && this._wOn && Array.isArray(state.wheat) ? Math.min(state.wheat.length, cfg.MAX_WHEAT) : 0;
+      if (wl > 0) {
+        if (this._wx.length < wl) { this._wx = new Float64Array(wl); this._wy = new Float64Array(wl); this._wst = new Uint8Array(wl); }
+        for (let k = 0; k < wl; k++) { const w = state.wheat[k]; this._wx[k] = +w.x || 0; this._wy[k] = +w.y || 0; this._wst[k] = wheatStage(w); }
+        const hw = W / 2, hh = H / 2, k = strength * dt, rng = cfg.WHEAT_RANGE, core = cfg.WHEAT_CORE, wx = this._wx, wy = this._wy, wst = this._wst, instW = this.instW, instWOff = this.instWOff;
+        for (let i = 0; i < n; i++) {
+          const base = instWOff[inst[i]] + type[i] * 3;
+          let ax = 0, ay = 0;
+          for (let o = 0; o < wl; o++) {
+            const s = instW[base + wst[o]];
+            if (s === 0) continue;
+            let dx = x[i] - wx[o], dy = y[i] - wy[o];
+            if (dx > hw) dx -= W; else if (dx < -hw) dx += W;
+            if (dy > hh) dy -= H; else if (dy < -hh) dy += H;
+            const d2 = dx * dx + dy * dy;
+            if (d2 >= rng * rng || d2 < 1e-12) continue;
+            const d = Math.sqrt(d2), f = -s * (1 - d / rng) * (d < core ? d / core : 1) / d; // negative: toward the stem when s > 0
+            ax += dx * f; ay += dy * f;
+          }
+          if (ax !== 0 || ay !== 0) {
+            let nvx = vx[i] + ax * k, nvy = vy[i] + ay * k;
+            if (vCap !== Infinity) {
+              const v2 = nvx * nvx + nvy * nvy;
+              if (v2 > vCap * vCap) { const c = vCap / Math.sqrt(v2); nvx *= c; nvy *= c; }
+            }
+            vx[i] = nvx; vy[i] = nvy;
+          }
+        }
+      }
+
       const pr = cfg.DOT_RADIUS;
       for (let i = 0; i < n; i++) {
         const x0 = x[i], y0 = y[i];
@@ -1014,5 +1110,5 @@
   }
   function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
 
-  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, WHEAT_NAMES, wheatStage, cleanWheatMatrix, addWheat, growWheat, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
 });
