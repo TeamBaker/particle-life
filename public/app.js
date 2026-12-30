@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, replaceCreature, removeCreature, creatureRadius, makeInstance, inLabTapZone, loadCreatureIntoLab, WHEAT_NAMES, wheatStage, addWheat, growWheat, spawnWheatCorpse, stepWheatCorpses, corpsePose, projectMain, unprojectMain } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, replaceCreature, removeCreature, creatureRadius, makeInstance, inLabTapZone, loadCreatureIntoLab, WHEAT_NAMES, wheatStage, addWheat, growWheat, spawnWheatCorpse, stepWheatCorpses, corpsePose } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -825,25 +825,8 @@
     const sc = Math.min(cssW / d.w, cssH / d.h);
     return { sc, ox: (cssW - d.w * sc) / 2, oy: (cssH - d.h * sc) / 2 };
   }
-  // Main-world view: the flat 2D world is PRESENTED as a plane leaned back CONFIG.MAIN_TILT degrees
-  // from top-down (the sim stays 2D - this transform touches drawing and pointer mapping only).
-  // The projected world is a trapezoid (near bottom edge widest); mainView() letterboxes its bounding
-  // box into the canvas exactly like viewT() does for the flat views. Every Main draw and toWorld()
-  // share this, so they cannot drift.
-  function mainView() {
-    const a = projectMain(0, 0), b = projectMain(CONFIG.WORLD_W, 0), c = projectMain(0, CONFIG.WORLD_H), d = projectMain(CONFIG.WORLD_W, CONFIG.WORLD_H);
-    const x0 = Math.min(a.x, c.x), x1 = Math.max(b.x, d.x), y0 = Math.min(a.y, b.y), y1 = Math.max(c.y, d.y);
-    const zoom = Math.min(cssW / (x1 - x0), cssH / (y1 - y0)); // CSS px per projected unit
-    return { zoom, ox: (cssW - (x1 - x0) * zoom) / 2 - x0 * zoom, oy: (cssH - (y1 - y0) * zoom) / 2 - y0 * zoom };
-  }
   function toWorld(e) {
-    const r = canvas.getBoundingClientRect();
-    if (isMain()) { // unproject through the exact same projection the Main view draws with
-      const v = mainView();
-      const p = unprojectMain((e.clientX - r.left - v.ox) / v.zoom, (e.clientY - r.top - v.oy) / v.zoom);
-      return { x: p.x, y: p.y, sc: v.zoom * projectMain(p.x, p.y).s }; // sc = local CSS px per world unit (px-slop hit tests)
-    }
-    const t = viewT();
+    const r = canvas.getBoundingClientRect(), t = viewT();
     return { x: (e.clientX - r.left - t.ox) / t.sc, y: (e.clientY - r.top - t.oy) / t.sc, sc: t.sc };
   }
   function pickObject(p) {
@@ -1248,102 +1231,51 @@
     g.restore();
   }
 
-  // Main-world drawing: everything goes through the SAME tilted-plane projection (Life.projectMain),
-  // so grass, particles, wheat, corpses and previews read as one 3D-leaning surface. The sim itself
-  // stays 2D - this is presentation + pointer mapping only. 1500+ particles stay batch-drawn: each
-  // one is projected once per frame into a scratch cache (centre + depth-scaled radius), then drawn
-  // as plain arcs in one path per colour; only the few entities take per-entity transforms.
-  const _pj = { x: 0, y: 0, s: 0 }; // shared projection scratch: no per-particle allocation
-  let projX = new Float64Array(0), projY = new Float64Array(0), projR = new Float64Array(0); // device-px cache, reused by both batched passes
   function drawMain() {
     const W = CONFIG.WORLD_W, H = CONFIG.WORLD_H;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#050608';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const v = mainView(), k = v.zoom * dpr; // k = device px per projected unit
-    const oxDev = v.ox * dpr, oyDev = v.oy * dpr;
+    const scale = Math.min(cssW / W, cssH / H) * dpr;
+    ctx.setTransform(scale, 0, 0, scale, (canvas.width - W * scale) / 2, (canvas.height - H * scale) / 2);
     if (!grass) grass = makeGrass();
-    // Grass: horizontal strips, each drawn at its own depth scale so the image warps with the plane
-    // (standard technique for perspective on a 2D canvas). Every strip is clipped to its exact
-    // projected trapezoid - trimming the per-strip scale overshoot at the slanted side edges - and
-    // drawn with overlap so pixel rounding cannot open seams between strips.
-    const N = 96, sh = H / N;
-    for (let i = 0; i < N; i++) {
-      const y0 = i * sh, y1 = y0 + sh;
-      const p0 = projectMain(0, y0), p1 = projectMain(0, y1);
-      const L0 = oxDev + p0.x * k, T0 = oyDev + p0.y * k, L1 = oxDev + p1.x * k, T1 = oyDev + p1.y * k;
-      const R0 = oxDev + projectMain(W, y0).x * k, R1 = oxDev + projectMain(W, y1).x * k;
-      const sb = p1.s * k, dv = (T1 - T0) / sh; // draw at the strip's nearer scale: covers the trapezoid, clip trims
-      const eh = Math.max(1, Math.ceil(dv)); // anti-seam overlap, device px
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(L0, T0 - eh); ctx.lineTo(R0, T0 - eh); ctx.lineTo(R1, T1 + eh); ctx.lineTo(L1, T1 + eh);
-      ctx.closePath();
-      ctx.clip();
-      ctx.setTransform(sb, 0, 0, dv, canvas.width / 2 - (W / 2) * sb, T0 - y0 * dv);
-      ctx.drawImage(grass, 0, y0 - 1, W, sh + 2, 0, y0 - 1, W, sh + 2);
-      ctx.restore();
-    }
+    ctx.drawImage(grass, 0, 0);
     const { x, y, type, inst, n } = simMain, R = CONFIG.DOT_RADIUS, MG = CONFIG.MAX_GROUPS;
-    if (projX.length < n) {
-      projX = new Float64Array(n + 512); projY = new Float64Array(n + 512); projR = new Float64Array(n + 512);
-    }
-    for (let i = 0; i < n; i++) { // one projection per particle per frame; both batched passes reuse it
-      projectMain(x[i], y[i], _pj);
-      projX[i] = oxDev + _pj.x * k;
-      projY[i] = oyDev + _pj.y * k;
-      projR[i] = R * _pj.s * k; // depth-scaled radius, no per-particle save/restore/transform
-    }
     ctx.fillStyle = 'rgba(0,0,0,0.35)'; // dark halo so every colour reads on grass
     ctx.beginPath();
-    for (let i = 0; i < n; i++) { const rr = projR[i] + k; ctx.moveTo(projX[i] + rr, projY[i]); ctx.arc(projX[i], projY[i], rr, 0, 6.2832); }
+    for (let i = 0; i < n; i++) { ctx.moveTo(x[i] + R + 1, y[i]); ctx.arc(x[i], y[i], R + 1, 0, 6.2832); }
     ctx.fill();
     for (let c = 0; c < mainColors.length; c++) {
       ctx.fillStyle = mainColors[c];
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         if (mainPal[inst[i] * MG + type[i]] !== c) continue;
-        ctx.moveTo(projX[i] + projR[i], projY[i]); ctx.arc(projX[i], projY[i], projR[i], 0, 6.2832);
+        ctx.moveTo(x[i] + R, y[i]); ctx.arc(x[i], y[i], R, 0, 6.2832);
       }
       ctx.fill();
     }
-    // Few entities (wheat, corpses, previews): project the anchor, then draw in world units at the
-    // local depth scale, so they sit ON the same tilted plane as everything else.
-    const entity = (wx, wy, draw) => {
-      projectMain(wx, wy, _pj);
-      ctx.save();
-      ctx.setTransform(_pj.s * k, 0, 0, _pj.s * k, oxDev + _pj.x * k, oyDev + _pj.y * k);
-      draw();
-      ctx.restore();
-    };
-    for (const w of state.wheat) entity(w.x, w.y, () => drawWheat(ctx, 0, 0, wheatStage(w), 1));
-    if (corpses.length) { // dying wheat: one clip for the pass, so a dying sprite never paints onto
-      // the black surround - a corpse broken near the bottom edge visibly falls off the plane instead
+    for (const w of state.wheat) drawWheat(ctx, w.x, w.y, wheatStage(w), 1);
+    if (corpses.length) { // dying wheat: falls straight down, tips in its fixed direction, fades out.
+      // One clip for the pass, to the world rectangle, so a dying stem never paints onto the black
+      // letterbox surround - one broken near the bottom edge visibly falls off the world instead.
       ctx.save();
       ctx.beginPath();
-      const p0 = projectMain(0, 0), p1 = projectMain(W, 0), p2 = projectMain(W, H), p3 = projectMain(0, H);
-      ctx.moveTo(oxDev + p0.x * k, oyDev + p0.y * k);
-      ctx.lineTo(oxDev + p1.x * k, oyDev + p1.y * k);
-      ctx.lineTo(oxDev + p2.x * k, oyDev + p2.y * k);
-      ctx.lineTo(oxDev + p3.x * k, oyDev + p3.y * k);
-      ctx.closePath();
+      ctx.rect(0, 0, W, H);
       ctx.clip();
-      for (const c of corpses) { // falls straight down, tips in its fixed direction, fades out
+      for (const c of corpses) {
         const pose = corpsePose(c);
         if (pose.alpha <= 0) continue;
-        entity(c.x, c.y, () => { ctx.rotate(pose.rot); drawWheat(ctx, 0, 0, c.stage, pose.alpha); });
+        ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(pose.rot); drawWheat(ctx, 0, 0, c.stage, pose.alpha); ctx.restore();
       }
       ctx.restore();
     }
-    if (dropPreview && !dropPreview.c) entity(dropPreview.x, dropPreview.y, () => drawWheat(ctx, 0, 0, dropPreview.wheat, 0.6));
-    if (dropPreview && dropPreview.c) { // live preview of the creature at the cursor (projected like everything else)
+    if (dropPreview && !dropPreview.c) drawWheat(ctx, dropPreview.x, dropPreview.y, dropPreview.wheat, 0.6);
+    if (dropPreview && dropPreview.c) { // live preview of the creature at the cursor
       const { c, x: px, y: py } = dropPreview;
-      projectMain(px, py, _pj);
-      const px0 = oxDev + _pj.x * k, py0 = oyDev + _pj.y * k, cs = _pj.s * k;
       ctx.globalAlpha = 0.6;
-      for (const kk of c.cells) {
-        ctx.fillStyle = c.groups[kk.t].color;
-        ctx.beginPath(); ctx.arc(px0 + kk.dx * cs, py0 + kk.dy * cs, R * _pj.s * k, 0, 6.2832); ctx.fill();
+      for (const k of c.cells) {
+        ctx.fillStyle = c.groups[k.t].color;
+        ctx.beginPath(); ctx.arc(px + k.dx, py + k.dy, R, 0, 6.2832); ctx.fill();
       }
       ctx.globalAlpha = 1;
     }

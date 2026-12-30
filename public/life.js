@@ -86,21 +86,13 @@
     // a wheat sprite that falls straight down under WHEAT_FALL_GRAVITY for WHEAT_CORPSE_TIME seconds of
     // real frame time (the fall is a visual, so sim speed and pause do not stretch it), toppling slightly
     // in one fixed direction (accelerating ease-in, matching the fall) and fading smoothly to exactly 0
-    // by the deadline. No ground, no wrap: the plain world-y integration lets it fall off the plane, and
-    // the fade finishes the job. Corpses are app-side visuals only: not wheat (no field, cannot be
-    // re-broken), never saved.
+    // by the deadline. No ground, no wrap: the plain world-y integration lets it fall off the world,
+    // and the fade finishes the job. Corpses are app-side visuals only: not wheat (no field, cannot
+    // be re-broken), never saved.
     WHEAT_CORPSE_TIME: 1.1, // seconds a broken stem lives as a dying body before it is removed (snappy)
     WHEAT_FALL_GRAVITY: 380, // px/s^2 straight down: reads as a real, weighty fall in the 1600x1000 world
     WHEAT_CORPSE_TIP: 0.6, // radians the dying stem topples at most (~34 deg), direction fixed per corpse
     WHEAT_CORPSE_FADE_HOLD: 0.35, // seconds of full opacity before the fade-out starts
-
-    // Main-world VIEW (presentation + pointer mapping only; the sim stays 2D): the map is drawn as a
-    // plane leaned back MAIN_TILT degrees from top-down and seen with a mild true perspective - the
-    // far (top) edge renders at MAIN_TILT_DEPTH of the near (bottom) edge's scale (1 = flat, 0.75..0.9
-    // reads as "slight"). projectMain/unprojectMain below are the exact pair; toWorld() unprojects
-    // pointer input through the same functions so drops land exactly under the cursor.
-    MAIN_TILT: 15, // degrees the Main world's plane leans back from top-down (0 = flat like the Lab)
-    MAIN_TILT_DEPTH: 0.8, // far-edge scale as a fraction of the near-edge scale
     MAX_MATERIALS: 24,
     DEFAULT_MATERIAL_COLOR: '#9aa4b2',
 
@@ -404,36 +396,6 @@
     const f = (c.t - CONFIG.WHEAT_CORPSE_FADE_HOLD) / (CONFIG.WHEAT_CORPSE_TIME - CONFIG.WHEAT_CORPSE_FADE_HOLD);
     const alpha = f <= 0 ? 1 : f >= 1 ? 0 : 1 - f * f * (3 - 2 * f);
     return { rot, alpha };
-  }
-
-  // ---- Main-world view projection (pure presentation; the sim stays 2D) ----
-  // A pinhole camera looking at the world centre with the plane rotated about the horizontal axis
-  // through it by MAIN_TILT: the bottom edge (y = WORLD_H) is nearest (largest scale), the top edge
-  // farthest (MAIN_TILT_DEPTH of the near scale). Real perspective of a plane, so straight world
-  // lines stay straight on screen and compression with depth is smooth and monotone. Units are
-  // normalised so the scale at the world centre is exactly 1; the app letterboxes the projected
-  // bounding box into the canvas exactly like the Lab view.
-  const MAIN_SIN = Math.sin((CONFIG.MAIN_TILT * Math.PI) / 180);
-  const MAIN_COS = Math.cos((CONFIG.MAIN_TILT * Math.PI) / 180);
-  const MAIN_ZC = ((CONFIG.WORLD_H / 2) * MAIN_SIN * (1 + CONFIG.MAIN_TILT_DEPTH)) / (1 - CONFIG.MAIN_TILT_DEPTH); // camera distance: fixes the far/near ratio
-  /** Projects a Main-world point to view units: returns { x, y, s } where (x, y) is measured from the
-   *  projected world centre and s = local view-units-per-world-unit at that depth (used to scale
-   *  radii). Pass `out` to reuse an object (the hot per-particle path does). */
-  function projectMain(x, y, out) {
-    const t = y - CONFIG.WORLD_H / 2; // + toward the near (bottom) edge
-    const z = MAIN_ZC - t * MAIN_SIN; // camera depth: the near edge is closest
-    const s = MAIN_ZC / z;
-    const px = (x - CONFIG.WORLD_W / 2) * s, py = t * MAIN_COS * s;
-    if (out) { out.x = px; out.y = py; out.s = s; return out; }
-    return { x: px, y: py, s };
-  }
-  /** Exact inverse of projectMain (unproject(project(p)) == p to float precision, edges included):
-   *  view units -> world units. toWorld() runs Main-world pointer input through this, so drops and
-   *  drags land exactly under the cursor in the tilted view. */
-  function unprojectMain(sx, sy) {
-    const t = (sy * MAIN_ZC) / (MAIN_COS * MAIN_ZC + sy * MAIN_SIN); // invert v = t*cos*Zc / (Zc - t*sin)
-    const z = MAIN_ZC - t * MAIN_SIN;
-    return { x: (sx * z) / MAIN_ZC + CONFIG.WORLD_W / 2, y: CONFIG.WORLD_H / 2 + t };
   }
 
   // ---- creatures (frozen snapshots of the lab) and main-world instances ----
@@ -1310,5 +1272,5 @@
   }
   function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
 
-  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, WHEAT_NAMES, wheatStage, cleanWheatMatrix, cleanObjectStats, addWheat, growWheat, pickWheatSpots, spawnWheatCorpse, stepWheatCorpses, corpsePose, projectMain, unprojectMain, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, inLabTapZone, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, WHEAT_NAMES, wheatStage, cleanWheatMatrix, cleanObjectStats, addWheat, growWheat, pickWheatSpots, spawnWheatCorpse, stepWheatCorpses, corpsePose, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, inLabTapZone, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
 });
