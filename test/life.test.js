@@ -424,22 +424,22 @@ test('density force wraps across the world seam', () => {
 
 test('density defaults and persistence round-trip; old maxDensity saves drop those fields', () => {
   const d = L.defaultState().world;
-  assert.deepEqual([d.densityRadius, d.densityStrength], [25, 0]);
+  assert.deepEqual([d.densityRadius, d.densityStrength], [30, 0.01]);
   assert.ok(!('maxDensity' in d) && !('noMaxDensity' in d));
   const t = L.sanitizeState(JSON.parse(JSON.stringify({ groups: [{}], matrix: [[0]], world: { densityRadius: 4000, densityStrength: 12345.5 } })));
   assert.deepEqual([t.world.densityRadius, t.world.densityStrength], [4000, 12345.5], 'no ceiling');
   const old = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { radius: 70, friction: 5, strength: 150, maxDensity: 40, noMaxDensity: false } });
-  assert.deepEqual([old.world.densityRadius, old.world.densityStrength], [25, 0]);
+  assert.deepEqual([old.world.densityRadius, old.world.densityStrength], [30, 0.01]);
   assert.ok(!('maxDensity' in old.world) && !('noMaxDensity' in old.world));
   for (const bad of [0.5, -3, 'abc', null, NaN, Infinity, '']) {
     const g = L.sanitizeState({ groups: [{}], matrix: [[0]], world: { densityRadius: bad, densityStrength: bad } });
-    assert.equal(g.world.densityRadius, 25, 'radius ' + bad);
-    assert.equal(g.world.densityStrength, bad === 0.5 ? 0.5 : 0, 'strength ' + bad);
+    assert.equal(g.world.densityRadius, 30, 'radius ' + bad);
+    assert.equal(g.world.densityStrength, bad === 0.5 ? 0.5 : 0.01, 'strength ' + bad);
   }
   assert.equal(L.sanitizeState({ groups: [{}], matrix: [[0]], world: { densityStrength: 0 } }).world.densityStrength, 0);
 });
 
-test('sanitizeState: Max speed defaults to "no max"; garbage falls back', () => {
+test('sanitizeState: Max speed defaults to NO max (value 100 kept); garbage falls back', () => {
   const s = L.sanitizeState({ groups: [{ name: 'Ember', color: '#ff6b5b', count: 300 }], matrix: [[0.5]], world: { radius: 70, friction: 5, strength: 150 } });
   assert.equal(s.world.noMaxSpeed, true);
   assert.equal(s.world.maxSpeed, CONFIG.DEFAULT_MAX_SPEED);
@@ -507,5 +507,134 @@ test('stress: strong self-attracting blob with a strong density force settles (n
   const lateSpread = on.spread.slice(-5), lateV = on.peaks.slice(-5);
   const mean = lateSpread.reduce((a, b) => a + b) / 5;
   assert.ok(Math.max(...lateSpread) - Math.min(...lateSpread) < 0.15 * mean, 'late spread steady: ' + lateSpread.join(','));
-  assert.ok(Math.max(...lateV) < 0.35 * on.peak, 'late peak speed settled well below the early peak: ' + lateV.join(',') + ' vs ' + on.peak);
+  // The owner's default caps |v| at 100, so the early peak reads exactly the cap; "settled" means the late
+  // peaks sit well below that cap (no boom-reform pulsing back up to it), not a ratio against the clamped peak.
+  // v1.0.22: the shipped default is NO max speed, so the early boom is uncapped; "settled" means the late
+  // peaks stay far below that early boom (no pulsing back up), not a ratio against the clamped peak.
+  assert.ok(Math.max(...lateV) < 0.1 * on.peak, 'late peak speed far below the early boom (no pulsing): ' + lateV.join(',') + ' vs early peak ' + on.peak);
 });
+
+test('simSpeed: sanitizeState round-trip + invalid -> 1; two steps at speed 2 go ~2x one step', () => {
+  const L = require('../public/life.js');
+  const st = L.defaultState();
+  assert.equal(st.world.simSpeed, 1);
+  st.world.simSpeed = 4.5;
+  assert.equal(L.sanitizeState(JSON.parse(JSON.stringify(st))).world.simSpeed, 4.5);
+  for (const bad of ['abc', null, NaN, '']) { const s = JSON.parse(JSON.stringify(st)); s.world.simSpeed = bad; assert.equal(L.sanitizeState(s).world.simSpeed, 1); }
+  assert.equal(L.stepsPerFrame(1), 1);
+  assert.equal(L.stepsPerFrame(2), 2);
+  assert.equal(L.stepsPerFrame(0.2), 1);
+  const free = (steps) => {
+    const s = L.defaultState(); s.groups = s.groups.slice(0, 1); s.matrix = [[0]]; s.materials = []; s.objects = [];
+    s.world.friction = 0;
+    const sim = new L.Sim(L.CONFIG, () => 0.5);
+    const i = sim.n++; sim.x[i] = 100; sim.y[i] = 100; sim.vx[i] = 50; sim.vy[i] = 0; sim.type[i] = 0;
+    for (let k = 0; k < steps; k++) sim.step(0.02, s);
+    return sim.x[i] - 100;
+  };
+  const one = free(1), two = free(L.stepsPerFrame(2));
+  assert.ok(one > 0);
+  assert.ok(Math.abs(two / one - 2) < 0.05, `ratio ${two / one}`);
+});
+
+test('simSpeed: slider range is 1..100; out-of-range stored values clamp back into it', () => {
+  assert.deepEqual(CONFIG.WORLD_LIMITS.simSpeed, { min: 1, max: 100, step: 1 });
+  const st = L.defaultState();
+  for (const [v, want] of [[100, 100], [101, 100], [700, 100], [1e9, 100], [25, 25], [1, 1], [0, 1], [-3, 1], ['12', 12]]) {
+    const s = JSON.parse(JSON.stringify(st)); s.world.simSpeed = v;
+    assert.equal(L.sanitizeState(s).world.simSpeed, want, `simSpeed ${v} should restore as ${want}`);
+  }
+});
+
+test('simSpeed: stepsPerFrame follows the slider limit (1..100) in both directions', () => {
+  assert.equal(L.stepsPerFrame(1), 1);
+  assert.equal(L.stepsPerFrame(25), 25);
+  assert.equal(L.stepsPerFrame(100), 100);
+  assert.equal(L.stepsPerFrame(101), 100);
+  assert.equal(L.stepsPerFrame(1e9), 100);
+  assert.equal(L.stepsPerFrame(0), 1);
+  assert.equal(L.stepsPerFrame(-10), 1);
+  assert.equal(L.stepsPerFrame('abc'), 1);
+});
+
+// ---- lab map scale + particle count multiplier ----
+test('scaledCount: round, min 1, M=1 identity, no ceiling', () => {
+  const { scaledCount, CONFIG } = require('../public/life.js');
+  assert.equal(scaledCount(300, 1), 300);
+  assert.equal(scaledCount(300, undefined), 300);
+  assert.equal(scaledCount(300, 0.5), 150);
+  assert.equal(scaledCount(300, 2), 600);
+  assert.equal(scaledCount(300, 0.01), 3);
+  assert.equal(scaledCount(200, 0.01), 2);
+  assert.equal(scaledCount(10, 0.01), 1); // min 1
+  assert.equal(scaledCount(300, 100), 30000); // above MAX_COUNT * MAX_GROUPS-free: no clamp on the product
+  assert.equal(scaledCount(1000, 100), 100000);
+  assert.ok(CONFIG.MAX_COUNT < 30000);
+});
+
+test('sim.sync applies the multiplier, base counts untouched, back to M=1 is exact', () => {
+  const { Sim, CONFIG, defaultState } = require('../public/life.js');
+  const st = defaultState(), sim = new Sim(CONFIG, () => 0.5);
+  st.groups.forEach((g) => { g.count = 300; });
+  const G = st.groups.length;
+  sim.sync(st.groups, 1); assert.equal(sim.n, 300 * G);
+  sim.sync(st.groups, 0.5); assert.equal(sim.n, 150 * G);
+  sim.sync(st.groups, 100); assert.equal(sim.n, 30000 * G);
+  sim.sync(st.groups, 0.01); assert.equal(sim.n, 3 * G);
+  sim.sync(st.groups, 1); assert.equal(sim.n, 300 * G);
+  assert.ok(st.groups.every((g) => g.count === 300));
+});
+
+test('sanitize: mapScale / countMult out-of-range and garbage fall back to 1, valid kept, round-trip', () => {
+  const { sanitizeState, defaultState } = require('../public/life.js');
+  const mk = (w) => { const s = defaultState(); s.world = Object.assign({}, s.world, w); return sanitizeState(JSON.parse(JSON.stringify(s))); };
+  for (const bad of [0, -1, 0.2, 4.5, 'abc', null, '', NaN, true, 1e9, 101]) assert.equal(mk({ mapScale: bad }).world.mapScale, 1, 'mapScale ' + bad);
+  for (const bad of [0, -1, 100.5, 101, 'abc', null, '', NaN, true, 1e9, 0.001]) assert.equal(mk({ countMult: bad }).world.countMult, 1, 'countMult ' + bad);
+  assert.equal(mk({ mapScale: 4, countMult: 100 }).world.mapScale, 4);
+  assert.equal(mk({ mapScale: 0.25, countMult: 0.01 }).world.countMult, 0.01);
+  const ok = mk({ mapScale: 2.5, countMult: 7.25 }).world;
+  assert.equal(ok.mapScale, 2.5); assert.equal(ok.countMult, 7.25);
+  const old = defaultState(); delete old.world.mapScale; delete old.world.countMult;
+  assert.equal(sanitizeState(JSON.parse(JSON.stringify(old))).world.mapScale, 1);
+});
+
+test('scaled lab torus wraps at W*S; main sim and CONFIG stay 1600x1000', () => {
+  const { Sim, CONFIG, defaultState } = require('../public/life.js');
+  const st = defaultState(); st.groups = st.groups.slice(0, 1); st.matrix = [[0]]; st.groups[0].count = 1;
+  st.world.friction = 0; st.world.strength = 0; st.world.noMaxSpeed = true; // wrap geometry test: the 1000-speed setup must not hit the owner's 100 cap
+  const lab = new Sim(CONFIG, () => 0.5), main = new Sim(CONFIG, () => 0.5);
+  lab.setWorldSize(3200, 2000);
+  assert.equal(CONFIG.WORLD_W, 1600); assert.equal(main.cfg.WORLD_W, 1600);
+  lab.sync(st.groups); assert.equal(lab.n, 1);
+  lab.x[0] = 1590; lab.y[0] = 500; lab.vx[0] = 1000; lab.vy[0] = 0;
+  lab.step(0.016, st);
+  assert.ok(lab.x[0] > 1600 && lab.x[0] < 3200, 'no wrap at 1600, x=' + lab.x[0]);
+  lab.x[0] = 3195; lab.vx[0] = 1000; lab.step(0.016, st);
+  assert.ok(lab.x[0] < 100, 'wraps at 3200, x=' + lab.x[0]);
+  lab.setWorldSize(800, 500);
+  lab.x[0] = 795; lab.y[0] = 100; lab.vx[0] = 1000; lab.vy[0] = 0; lab.step(0.016, st);
+  assert.ok(lab.x[0] < 100, 'wraps at 800, x=' + lab.x[0]);
+  lab.setWorldSize(3200, 2000); lab.setWorldSize(800, 500); // shrink wraps stored positions
+  assert.ok(lab.x[0] >= 0 && lab.x[0] < 800);
+});
+
+// ---- log-scaled count multiplier track ----
+test('log track: 0/0.25/0.5/0.75/1 -> 0.01/0.1/1/10/100', () => {
+  const lim = CONFIG.WORLD_LIMITS.countMult;
+  const got = [0, 0.25, 0.5, 0.75, 1].map((p) => L.trackToValue(p, lim.min, lim.max));
+  assert.deepEqual(got, [0.01, 0.1, 1, 10, 100]);
+});
+test('log track: value -> track round-trip, 1 is the middle', () => {
+  const lim = CONFIG.WORLD_LIMITS.countMult;
+  assert.equal(L.valueToTrack(1, lim.min, lim.max), 0.5);
+  assert.equal(L.valueToTrack(0.01, lim.min, lim.max), 0);
+  assert.equal(L.valueToTrack(100, lim.min, lim.max), 1);
+  for (const v of [0.01, 0.05, 0.3, 1, 2.5, 40, 100]) {
+    assert.ok(Math.abs(L.trackToValue(L.valueToTrack(v, lim.min, lim.max), lim.min, lim.max) - v) < 1e-9 * Math.max(1, v), String(v));
+  }
+});
+test('log track: persisted true multiplier is unchanged by sanitize', () => {
+  const s = defaultStateForLog(); s.world.countMult = 7.5;
+  assert.equal(L.sanitizeState(JSON.parse(JSON.stringify(s))).world.countMult, 7.5);
+});
+function defaultStateForLog() { return L.defaultState(); }
