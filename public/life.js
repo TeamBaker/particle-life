@@ -82,6 +82,14 @@
     WHEAT_HIT_RADIUS: [5, 22, 74], // seed ellipse ~5, half stem ~22 tall, full stem to the awn tips ~74
     WHEAT_MIN_SEPARATION: 150, // respawn spots keep ~a couple of collision radii from every existing stem
     WHEAT_SPOT_TRIES: 200, // random tries per respawn spot before giving up (then fewer seeds spawn)
+    // Dying wheat: when a stem breaks (any stage) the stem leaves the field and becomes a dying body
+    // that falls straight down under WHEAT_FALL_GRAVITY for WHEAT_FALL_TIME seconds of real frame time
+    // (the fall/shrink is a visual, so sim speed and pause do not stretch it), then quickly shrinks to
+    // nothing over WHEAT_SHRINK_TIME and is removed. Corpses are app-side visuals only: not wheat (no
+    // field, cannot be re-broken), never saved, and they wrap on the world torus like particles.
+    WHEAT_FALL_TIME: 3, // seconds a broken stem falls before the shrink-out starts
+    WHEAT_SHRINK_TIME: 0.4, // seconds the quick shrink-out takes (smooth ease, exactly 0 at the end)
+    WHEAT_FALL_GRAVITY: 380, // px/s^2 straight down: reads as a real, weighty fall in the 1600x1000 world
     MAX_MATERIALS: 24,
     DEFAULT_MATERIAL_COLOR: '#9aa4b2',
 
@@ -349,6 +357,40 @@
       if (!placed) break; // no free spot left: spawn what we have rather than bunching stems together
     }
     return out;
+  }
+
+  // ---- dying wheat (broken stems): app-side corpses, never part of the saved state ----
+  /** Starts a dying body for a just-broken stem at (x, y): at rest, falling straight down for
+   *  WHEAT_FALL_TIME, then shrinking out over WHEAT_SHRINK_TIME. Corpses are visuals only: no
+   *  attraction field, cannot be re-broken (never re-enter state.wheat), never saved. */
+  function spawnWheatCorpse(list, x, y, stage) {
+    list.push({ x, y, stage, vy: 0, t: 0 }); // t = seconds alive, real frame time (not sim time)
+  }
+  /** Advances every corpse by real frame dt: the timer runs while falling AND while shrinking, and
+   *  runs in every mode, so a backgrounded tab / mode switch just burns the time - a corpse can never
+   *  strand. Falling is straight down under gravity (no horizontal drift); y wraps on the world torus
+   *  like a particle (no floor: the world wraps). Fully shrunk corpses are removed. Non-positive or
+   *  non-finite dt (paused frame, NaN) burns no time. */
+  function stepWheatCorpses(list, dt) {
+    if (!(typeof dt === 'number' && Number.isFinite(dt) && dt > 0)) return;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const c = list[i];
+      c.t += dt;
+      if (c.t < CONFIG.WHEAT_FALL_TIME) { // still falling: accelerate straight down, wrap on the torus
+        c.vy += CONFIG.WHEAT_FALL_GRAVITY * dt;
+        c.y = (c.y + c.vy * dt) % CONFIG.WORLD_H;
+        if (c.y < 0) c.y += CONFIG.WORLD_H;
+      }
+      if (c.t >= CONFIG.WHEAT_FALL_TIME + CONFIG.WHEAT_SHRINK_TIME) list.splice(i, 1); // fully shrunk: gone
+    }
+  }
+  /** Draw scale of a dying corpse: 1 for the whole fall, then a smoothstep ease to exactly 0 at the
+   *  end of WHEAT_SHRINK_TIME (zero slope at both ends, so it never snaps or jitters). */
+  function wheatCorpseScale(c) {
+    const q = (c.t - CONFIG.WHEAT_FALL_TIME) / CONFIG.WHEAT_SHRINK_TIME;
+    if (q <= 0) return 1;
+    if (q >= 1) return 0;
+    return 1 - q * q * (3 - 2 * q); // smoothstep: 1 -> 0
   }
 
   // ---- creatures (frozen snapshots of the lab) and main-world instances ----
@@ -748,6 +790,7 @@
       // the pair loop; one frame of lag is invisible for this slow effect and avoids a second grid pass).
       // 0 = unknown / density off -> base strength, no stacking.
       this.dens = new Float32Array(cap);
+      this.broken = []; // transient per-step records of just-broken stems (the app spawns dying bodies from these)
       this.n = 0;
       // Main-world instance isolation. `instMode` false (lab) = none of this is read and the pair loop is exactly the old one.
       // In instance mode inst[i] = index of particle i's instance; type[i] is a LOCAL group index into that instance's matrix.
@@ -955,6 +998,7 @@
     /** Advance by frame time dt seconds (clamped). state supplies matrix + world constants. */
     step(dt, state) {
       const cfg = this.cfg;
+      this.broken.length = 0; // one step of break records; the app consumes them right after step returns
       dt = clamp(dt, cfg.MIN_DT, cfg.MAX_DT);
       const useInst = this.instMode;
       const G = useInst ? 1 : state.groups.length, n = this.n;
@@ -1157,7 +1201,9 @@
         }
         for (let k = brk.length - 1; k >= 0; k--) { // reverse order so the later indices stay valid while splicing
           const o = brk[k], stg = wheatStage(state.wheat[o]);
+          const w = state.wheat[o]; // leaving state.wheat here; the app turns it into a dying body
           state.wheat.splice(o, 1);
+          this.broken.push({ x: +w.x || 0, y: +w.y || 0, stage: stg }); // corpse spawn info at the break instant
           if (stg === 2) {
             state.wheatBroken = (Number.isFinite(+state.wheatBroken) ? +state.wheatBroken : 0) + 1;
             const slots = cfg.MAX_WHEAT - state.wheat.length; // spawn as many as fit; a full map spawns none
@@ -1221,5 +1267,5 @@
   }
   function stepsPerFrame(simSpeed) { const lim = CONFIG.WORLD_LIMITS.simSpeed; return Math.min(lim.max, Math.max(lim.min, Math.round(Number.isFinite(+simSpeed) ? +simSpeed : 1))); }
 
-  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, WHEAT_NAMES, wheatStage, cleanWheatMatrix, cleanObjectStats, addWheat, growWheat, pickWheatSpots, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, inLabTapZone, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
+  return { CONFIG, labSize, scaledCount, trackToValue, valueToTrack, stepsPerFrame, force, defaultState, quantizeCell, defaultCount, defaultCell, addGroup, removeGroup, addObject, removeObject, WHEAT_NAMES, wheatStage, cleanWheatMatrix, cleanObjectStats, addWheat, growWheat, pickWheatSpots, spawnWheatCorpse, stepWheatCorpses, wheatCorpseScale, addMaterial, removeMaterial, cellTint, sanitizeState, snapshotCreature, inLabTapZone, replaceCreature, loadCreatureIntoLab, addCreature, removeCreature, creatureRadius, makeInstance, randomColor, hslToHex, Grid, Sim };
 });

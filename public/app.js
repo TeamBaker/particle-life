@@ -1,7 +1,7 @@
 /* UI, rendering and persistence. Physics lives in life.js. */
 (function () {
   'use strict';
-  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, replaceCreature, removeCreature, creatureRadius, makeInstance, inLabTapZone, loadCreatureIntoLab, WHEAT_NAMES, wheatStage, addWheat, growWheat } = window.Life;
+  const { CONFIG, Sim, defaultState, addGroup, removeGroup, addObject, labSize, removeObject, addMaterial, removeMaterial, cellTint, sanitizeState, stepsPerFrame, quantizeCell, defaultCount, defaultCell, addCreature, replaceCreature, removeCreature, creatureRadius, makeInstance, inLabTapZone, loadCreatureIntoLab, WHEAT_NAMES, wheatStage, addWheat, growWheat, spawnWheatCorpse, stepWheatCorpses, wheatCorpseScale } = window.Life;
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -884,6 +884,16 @@
     syncObjInputs(i); save();
   }, { passive: false });
 
+  // ---- dying wheat (broken stems): app-side corpses ------------------------------------
+  // A corpse is purely a visual: it is not wheat (no attraction field, cannot be re-broken), it is
+  // never saved (a reload mid-fall simply loses it), and its timer runs on real frame dt in EVERY
+  // mode, so it always finishes and vanishes on schedule - never stranded half-shrunken.
+  const corpses = [];
+  function spawnCorpsesFrom(simM) { // consume the sim's per-step break records (spawn at the break instant)
+    for (const b of simM.broken || []) spawnWheatCorpse(corpses, b.x, b.y, b.stage);
+    simM.broken.length = 0;
+  }
+
   // ---- main loop --------------------------------------------------------------
   let last = performance.now(), fpsFrames = 0, fpsT = last, wheatDirty = false, wheatSaveT = last, hudBroken = -1, hudBrokenShown = null;
   function frame(now) {
@@ -895,11 +905,15 @@
       // and back - leaves both worlds exactly as they were. The HUD counter stays visible.
     } else if (isMain()) {
       if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) { simMain.step(dt, state); if (growWheat(state, dt)) wheatDirty = true; } // world constants shared with the lab; instances carry their own matrices
+      spawnCorpsesFrom(simMain); // stems broken THIS step start falling now (counter/seeds already fired in-step)
       if (wheatDirty || (state.wheat.length && now - wheatSaveT > 3000)) { wheatDirty = false; wheatSaveT = now; save(); buildInstances(); } // persist growth (stage changes at once, progress every ~3 s)
     } else {
       sim.sync(state.groups, state.world.countMult); // applies count edits (and the lab multiplier) even while paused
       if (!paused) for (let s = stepsPerFrame(state.world.simSpeed); s > 0; s--) sim.step(dt, state); // Sim clamps dt to [MIN_DT, MAX_DT]
     }
+    // Dying wheat corpses tick on real frame time in EVERY mode (Lab/Objects/backgrounded tab just
+    // burns their timers), so a corpse always finishes and disappears on schedule - never stranded.
+    if (corpses.length) stepWheatCorpses(corpses, dt);
     if (!isObjects()) draw();
     // Wheat broken counter (sim bumps state.wheatBroken in the same step as the break): live every frame.
     // Shown on the Main world and Objects tab (0 included); hidden on the Lab, where no wheat lives.
@@ -1238,6 +1252,11 @@
       ctx.fill();
     }
     for (const w of state.wheat) drawWheat(ctx, w.x, w.y, wheatStage(w), 1);
+    for (const c of corpses) { // dying wheat: falls for WHEAT_FALL_TIME, then quickly shrinks to nothing
+      const s = wheatCorpseScale(c);
+      if (s <= 0) continue;
+      ctx.save(); ctx.translate(c.x, c.y); ctx.scale(s, s); drawWheat(ctx, 0, 0, c.stage, 1); ctx.restore();
+    }
     if (dropPreview && !dropPreview.c) drawWheat(ctx, dropPreview.x, dropPreview.y, dropPreview.wheat, 0.6);
     if (dropPreview && dropPreview.c) { // live preview of the creature at the cursor
       const { c, x: px, y: py } = dropPreview;
