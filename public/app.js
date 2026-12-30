@@ -227,8 +227,17 @@
       sync();
       host.appendChild(pair);
     }
-    // Tag rows by tab (append order above): 0-4 + max speed = Game dev, sim speed / map scale / count mult = World.
-    const rows = [...host.children], worldRows = new Set([5, 6, 7]);
+    // Stick + Stick radius: world-tab sliders, hold-to-reset like the other rows.
+    for (const key of ['stick', 'stickRadius']) {
+      const lim = CONFIG.WORLD_LIMITS[key];
+      host.appendChild(sliderPair({
+        label: key === 'stick' ? 'Stick' : 'Stick radius', min: lim.min, max: lim.max, step: lim.step, value: state.world[key],
+        onInput: (v) => { state.world[key] = v; save(); },
+        getDefault: () => defaultState().world[key],
+      }));
+    }
+    // Tag rows by tab (append order above): 0-4 + max speed = Game dev, sim speed / map scale / count mult / stick x2 = World.
+    const rows = [...host.children], worldRows = new Set([5, 6, 7, 9, 10]);
     rows.forEach((r, i) => { r.dataset.wtab = worldRows.has(i) ? 'world' : 'game'; });
     applyWorldTab();
   }

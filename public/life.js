@@ -45,6 +45,8 @@
       simSpeed: { min: 1, max: 100, step: 1 }, // sim steps per frame multiplier; range slider in the UI, applies live while dragging (owner: cap lowered 500 -> 100)
       mapScale: { min: 0.25, max: 4, step: 0.05 }, // LAB only: lab world = WORLD_W*S x WORLD_H*S (the Main world stays fixed)
       countMult: { min: 0.01, max: 100, step: 0.01 }, // LAB only: every group's particle count = max(1, round(base*M)); no ceiling on the result
+      stick: { min: 0, max: 50, step: 0.1 }, // speed dampener: rate (1/s) at zero distance; 0 = off
+      stickRadius: { min: 1, max: 200, step: 1 }, // reach of each particle's dampening field
       wheatGrow: { min: 0, max: 100, step: 0.1 }, // MAIN world dev setting: wheat growth speed multiplier (0 = frozen)
       // maxSpeed / densityRadius / densityStrength are deliberately NOT here: they are plain typed numbers with no
       // ceiling (see sanitizeState), so a user can set any value they like.
@@ -59,6 +61,10 @@
     // neighbour count inside the radius (see Sim.step).
     DEFAULT_DENSITY_RADIUS: 25,
     DEFAULT_DENSITY_STRENGTH: 0,
+    // Stick: every particle damps the SPEED of neighbours inside stickRadius. Per pair the speed is multiplied by
+    // exp(-stick * (1 - d/R)^2 * dt): in (0,1] (never reverses or adds energy), smooth, exactly 1 at d = R, stronger closer.
+    // Pair factors multiply, so the per-particle result is exp(-stick * dt * sum of w). Stick 0 = off (no cost, no change).
+    DEFAULT_STICK: 0, DEFAULT_STICK_RADIUS: 25,
 
     // Static objects: solid discs that never move. Range = global influence range of every object's attract/repel field.
     DEFAULT_OBJECT_RANGE: 150,
@@ -134,6 +140,7 @@
         maxSpeed: CONFIG.DEFAULT_MAX_SPEED, noMaxSpeed: false, // owner default (screenshot 2026-12-29): capped at 100
         densityRadius: CONFIG.DEFAULT_DENSITY_RADIUS, densityStrength: CONFIG.DEFAULT_DENSITY_STRENGTH,
         simSpeed: 1, mapScale: 1, countMult: 1, wheatGrow: 1,
+        stick: CONFIG.DEFAULT_STICK, stickRadius: CONFIG.DEFAULT_STICK_RADIUS,
       },
       wheatMatrix: matrix.map(() => [0, 0, 0]), // per group: attraction to [seed, half stem, full stem] (+ attracts); the creature's 2nd forces grid
       wheat: [], // main-world wheat objects [{x, y, p}] (p = growth progress 0..2)
@@ -501,6 +508,8 @@
       const pick = (k) => (Number.isFinite(+w[k]) ? clamp(+w[k], L[k].min, L[k].max) : d[k]);
       // Lab map scale / count multiplier: anything invalid OR out of range takes the default (no clamping).
       const pickIn = (k) => (w[k] !== null && w[k] !== '' && typeof w[k] !== 'boolean' && Number.isFinite(+w[k]) && +w[k] >= L[k].min && +w[k] <= L[k].max ? +w[k] : d[k]);
+      // Stick values: clamped into range; null / '' / boolean / non-finite take the default.
+      const pickG = (k) => (w[k] !== null && w[k] !== '' && typeof w[k] !== 'boolean' && Number.isFinite(+w[k]) ? clamp(+w[k], L[k].min, L[k].max) : d[k]);
       const mapScale = pickIn('mapScale'), LW = CONFIG.WORLD_W * mapScale, LH = CONFIG.WORLD_H * mapScale; // objects live in the lab world
       // Max speed is off unless the save explicitly says otherwise (old saves have no such field). It has
       // no upper bound, so only validity is checked: a non-finite or < 1 value is garbage and falls back
@@ -559,7 +568,7 @@
         world: {
           radius: pick('radius'), friction: pick('friction'), strength: pick('strength'),
           maxSpeed, noMaxSpeed, densityRadius: num('densityRadius', 1), densityStrength: num('densityStrength', 0),
-          simSpeed: pick('simSpeed'), mapScale, countMult: pickIn('countMult'), wheatGrow: pick('wheatGrow'),
+          stick: pickG('stick'), stickRadius: pickG('stickRadius'), simSpeed: pick('simSpeed'), mapScale, countMult: pickIn('countMult'), wheatGrow: pick('wheatGrow'),
         },
       };
     } catch (e) {
@@ -914,7 +923,11 @@
       const dStr = Number.isFinite(+wd.densityStrength) ? +wd.densityStrength : 0;
       const densOn = dStr > 0 && Number.isFinite(+wd.densityRadius) && +wd.densityRadius > 0;
       const rd = densOn ? Math.min(+wd.densityRadius, W / 3, H / 3) : 0, rd2 = rd * rd, invRd = densOn ? 1 / rd : 0;
-      const qr = Math.max(rmax, rd), qr2 = qr * qr;
+      // Stick: speed dampener around each particle, same neighbour query. Off (stick 0) leaves qr and the loop untouched.
+      const stk = Number.isFinite(+wd.stick) ? +wd.stick : 0;
+      const stkOn = stk > 0 && Number.isFinite(+wd.stickRadius) && +wd.stickRadius > 0;
+      const rs = stkOn ? Math.min(+wd.stickRadius, W / 3, H / 3) : 0, rs2 = rs * rs, invRs = stkOn ? 1 / rs : 0;
+      const qr = Math.max(rmax, rd, rs), qr2 = qr * qr;
 
       // Flatten each frame so matrix edits land on the very next step.
       // Instance mode: the per-instance matrices were flattened when instances changed (setInstances), not per frame.
@@ -945,7 +958,7 @@
             const ip = useInst ? si[p] : 0;
             const row = useInst ? instOff[ip] + st[p] * instG[ip] : st[p] * G;
             const i = order[p];
-            let fx = 0, fy = 0, cnt = 0;
+            let fx = 0, fy = 0, cnt = 0, sw = 0;
             const ci = sc[p];
             for (let k = 0; k < nc; k++) {
               const cell = scratch[k], ox = shiftX[k], oy = shiftY[k];
@@ -972,6 +985,7 @@
                 // pushes neighbours out near the edge where (1 - d/rd) ~ 0, so reusing it made the count collapse
                 // (~0.07 vs 2-4 real neighbours) and stacking vanish at equilibrium. Full weight over the inner half,
                 // linear fade over the outer half: continuous, still 0 at the edge.
+                if (stkOn && d2 < rs2 && (!useInst || si[q] === ip)) { const u = 1 - d * invRs; sw += u * u; } // no stick across instances (like density)
                 if (d2 < rd2 && (!useInst || si[q] === ip)) { // no density force across instances
                   const w = dStr * (invd - invRd) * (1 + 0.5 * (ci + sc[q]));
                   fx -= dx * w; fy -= dy * w;
@@ -980,6 +994,7 @@
               }
             }
             let nvx = vx[i] * damp + fx * strength * dt, nvy = vy[i] * damp + fy * strength * dt;
+            if (sw > 0) { const k = Math.exp(-stk * sw * dt); nvx *= k; nvy *= k; } // product of per-pair factors, each in (0,1]
             if (vCap !== Infinity) {
               const v2 = nvx * nvx + nvy * nvy;
               if (v2 > vCap * vCap) { const k = vCap / Math.sqrt(v2); nvx *= k; nvy *= k; } // rescale, keep direction
