@@ -1,6 +1,6 @@
 'use strict';
-// Dying wheat (v1.0.26; drawn on the flat top-down world again since v1.0.27): a broken stem becomes
-// a dying body that falls straight down under gravity
+// Dying wheat (v1.0.26; still fall-tip-fade, now drawn back on the tilted Main view since v1.0.28): a
+// broken stem becomes a dying body that falls straight down under gravity
 // for WHEAT_CORPSE_TIME of real frame time, toppling slightly in one fixed per-corpse direction
 // (accelerating ease-in) while its sprite fades smoothly to exactly 0 by the deadline - no ground,
 // no bounce, no roll, no walls, no wrap, no particle shoving (corpses are visuals only).
@@ -244,10 +244,10 @@ test('corpses are visuals only: never enter state/saves, cannot be re-broken, no
   assert.ok(m.x[0] >= 0 && m.x[0] < W, 'particle still wrapped on the torus');
 });
 
-test('v1.0.27: the Main-view tilt is gone - flat top-down world again, the corpse drawing stays', () => {
-  assert.equal(L.projectMain, undefined, 'projectMain removed from the API');
-  assert.equal(L.unprojectMain, undefined, 'unprojectMain removed from the API');
-  assert.ok(!('MAIN_TILT' in CONFIG) && !('MAIN_TILT_DEPTH' in CONFIG), 'tilt constants removed');
+test('v1.0.28: the Main-view tilt is back AND the fall-tip-fade corpse helpers stay', () => {
+  assert.equal(typeof L.projectMain, 'function', 'projectMain restored to the API');
+  assert.equal(typeof L.unprojectMain, 'function', 'unprojectMain restored to the API');
+  assert.ok('MAIN_TILT' in CONFIG && 'MAIN_TILT_DEPTH' in CONFIG, 'tilt constants restored');
   assert.equal(typeof L.corpsePose, 'function', 'the fall-tip-fade pose helper stays');
   assert.equal(typeof L.spawnWheatCorpse, 'function', 'corpse spawning stays');
   assert.equal(typeof L.stepWheatCorpses, 'function', 'corpse stepping stays');
